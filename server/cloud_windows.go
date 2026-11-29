@@ -126,6 +126,7 @@ func verifier(s string) string { h := sha256.Sum256([]byte(s)); return hex.Encod
 
 type reply struct {
 	ID, Email, Session string
+	LongPoll           bool
 	Offer              *offer
 	ICEServers         []webrtc.ICEServer
 	Candidates         []webrtc.ICECandidateInit
@@ -164,6 +165,7 @@ func (p *profile) start(v account) {
 func (p *profile) poll(ctx context.Context, v account) {
 	var session string
 	var end context.CancelFunc
+	var ended <-chan struct{}
 	defer func() {
 		if end != nil {
 			end()
@@ -177,7 +179,7 @@ func (p *profile) poll(ctx context.Context, v account) {
 			p.Unlock()
 			return
 		}
-		res, status, err := request(ctx, v.Secret, "poll", map[string]any{})
+		res, status, err := request(ctx, v.Secret, "poll", map[string]any{"wait": v.ID != "", "session": session})
 		p.Lock()
 		if ctx.Err() != nil {
 			p.Unlock()
@@ -219,30 +221,49 @@ func (p *profile) poll(ctx context.Context, v account) {
 		p.Unlock()
 		if end != nil && ((err == nil && res.Session != session) || status == 404 || time.Since(last) > 15*time.Second) {
 			end()
+			// The previous stream releases input and admission before a
+			// replacement can claim the same host.
+			select {
+			case <-ctx.Done():
+				return
+			case <-ended:
+			}
 			end = nil
+			ended = nil
 			session = ""
 		}
 		if err == nil && res.Offer != nil && res.Session != session {
 			session = res.Session
 			child, finish := context.WithCancel(ctx)
+			done := make(chan struct{})
 			end = finish
-			go func(ac account, sid string, req offer) { defer finish(); p.accept(child, ac, sid, req) }(v, session, *res.Offer)
+			ended = done
+			res.Offer.iceServers = res.ICEServers
+			go func(ac account, sid string, req offer) {
+				p.accept(child, ac, sid, req)
+				finish()
+				close(done)
+				// A stale end is scoped to this ID. It must never delay
+				// claiming a replacement or end the replacing session.
+				cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				request(cleanup, ac.Secret, "end", map[string]string{"session": sid})
+			}(v, session, *res.Offer)
+		}
+		delay := 2500 * time.Millisecond
+		if err == nil && res.LongPoll {
+			delay = 100 * time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2500 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 }
 func (p *profile) accept(parent context.Context, v account, sid string, req offer) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	defer func() {
-		done, stop := context.WithTimeout(context.Background(), 4*time.Second)
-		defer stop()
-		request(done, v.Secret, "end", map[string]string{"session": sid})
-	}()
 	p.Lock()
 	direct := false
 	for _, linked := range p.accounts {
@@ -290,9 +311,13 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 	defer log.Print("원격 연결 종료")
 	ice := &cloudICE{servers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}}
 	if req.Trickle {
-		config, _, err := request(ctx, v.Secret, "host-config", map[string]string{"session": sid})
-		if err == nil && len(config.ICEServers) != 0 {
-			ice.servers = config.ICEServers
+		if len(req.iceServers) != 0 {
+			ice.servers = req.iceServers
+		} else {
+			config, _, err := request(ctx, v.Secret, "host-config", map[string]string{"session": sid})
+			if err == nil && len(config.ICEServers) != 0 {
+				ice.servers = config.ICEServers
+			}
 		}
 		ice.exchange = func(ctx context.Context, candidates []webrtc.ICECandidateInit) ([]webrtc.ICECandidateInit, error) {
 			res, _, err := request(ctx, v.Secret, "host-ice", map[string]any{"session": sid, "candidates": candidates})

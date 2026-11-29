@@ -16,6 +16,7 @@ struct DesklinkRemoteView: View {
     @State private var offset = CGSize.zero
     @State private var panel = false
     @State private var typing = false
+    @State private var confirmReplacement = false
     @State private var text = ""
     @State private var pad = false
     @State private var zoom: CGFloat = 1
@@ -67,6 +68,14 @@ struct DesklinkRemoteView: View {
         .statusBarHidden(session.track != nil)
         .persistentSystemOverlays(session.track == nil ? .automatic : .hidden)
         .task { session.start(directory: directory) }
+        .confirmationDialog("기존 연결을 종료할까요?", isPresented: $confirmReplacement, titleVisibility: .visible) {
+            Button("기존 연결 종료 후 연결", role: .destructive) {
+                if let id = session.replaceSession { session.start(directory: directory, replacing: id) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("이 PC를 사용 중인 다른 기기의 연결이 종료됩니다.")
+        }
         .onDisappear { session.stop(); UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { session.release() }
@@ -89,7 +98,9 @@ struct DesklinkRemoteView: View {
             Text(scenePhase == .inactive && !session.failed ? "앱이 활성화되면 화면을 표시합니다." : session.status)
                 .multilineTextAlignment(.center)
             HStack {
-                if session.failed {
+                if session.replaceSession != nil {
+                    Button("기존 연결 종료 후 연결") { confirmReplacement = true }.buttonStyle(.borderedProminent)
+                } else if session.failed {
                     Button("다시 연결") { session.start(directory: directory) }.buttonStyle(.borderedProminent)
                 }
                 Button(session.failed ? "닫기" : "연결 취소") { session.stop(); dismiss() }

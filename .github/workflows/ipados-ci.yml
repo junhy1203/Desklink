@@ -62,8 +62,15 @@ jobs:
             if [[ -s "$data/tmp/desklink-first-frame" ]]; then break; fi
             sleep 1
           done
+          xcrun simctl io "$device" screenshot build/ipad/dashboard-connected.png
+          if [[ ! -s "$data/tmp/desklink-first-frame" ]]; then
+            cat "$data/tmp/desklink-connection-phase" || true
+            exit 1
+          fi
           cat "$data/tmp/desklink-first-frame" | tee build/ipad/simulator-connection.log
           grep -q '^first frame 320x180$' build/ipad/simulator-connection.log
+          sleep 2
+          kill -0 "${launch##*: }"
       - name: Preserve build result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -213,6 +213,9 @@ func (s *sessionDisplays) captureOutput(ctx context.Context) (monitorOutput, uin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o := pickOutput(outputs, s.selected)
+	if s.selected != "" && s.selected != o.ID {
+		s.controls.suspend(true)
+	}
 	s.selected = o.ID
 	return o, s.revision, nil
 }

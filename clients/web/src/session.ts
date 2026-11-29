@@ -1,4 +1,4 @@
-import { cloud, onlineApp, settings, defaults, SignalingUnavailable, type Options } from "./cloud";
+import { cloud, onlineApp, settings, defaults, DeviceBusy, SignalingUnavailable, type Options } from "./cloud";
 export type Metrics = {
   fps?: number;
   receivedFPS?: number;
@@ -44,12 +44,13 @@ export class Session {
       this.lastAdapt = performance.now();
     }
     this.options = value;
-    const encoded = JSON.stringify({ ...settings(value, this.video), mbps: this.target });
+    const quality = { ...settings(value, this.video), mbps: this.target };
+    const encoded = JSON.stringify(quality);
     if (
       this.tuning.readyState === "open" &&
       (force || encoded !== this.lastQuality)
     ) {
-      this.tuning.send(encoded);
+      this.tuning.send(JSON.stringify({ ...quality, refresh: force }));
       this.lastRefresh = performance.now();
       this.lastQuality = encoded;
       return true;
@@ -280,7 +281,13 @@ export class Session {
     };
     this.lastQuality = JSON.stringify(offer.quality);
     if (onlineApp) {
-      this.remote = (await cloud("offer", { device: code, offer })).session;
+      try {
+        this.remote = (await cloud("offer", { device: code, offer })).session;
+      } catch (error) {
+        if (this.closed || !(error instanceof DeviceBusy) ||
+            !window.confirm("이 PC의 기존 연결을 종료하고 이 기기에서 연결할까요?")) throw error;
+        this.remote = (await cloud("offer", { device: code, offer, replace: error.replaceSession })).session;
+      }
       if (this.closed) {
         await cloud("close", { session: this.remote });
         return;
@@ -320,7 +327,7 @@ export class Session {
           if (!this.closed)
             this.timer = window.setTimeout(
               poll,
-              pc.connectionState === "connected" ? 2500 : 650,
+              pc.connectionState === "connected" ? 2500 : 350,
             );
         } catch (e) {
           const transient = e instanceof TypeError || e instanceof SignalingUnavailable ||

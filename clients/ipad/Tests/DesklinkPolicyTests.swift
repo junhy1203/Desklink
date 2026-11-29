@@ -49,8 +49,12 @@ final class DesklinkPolicyTests: XCTestCase {
         let busy = Data(#"{"error":{"code":"already-exists","message":"device busy"}}"#.utf8)
         let other = Data(#"{"error":{"code":"aborted"}}"#.utf8)
         let offer = "/api/desklink/offer"
-        guard case .busy = DesklinkFailure.http(status: 409, path: offer, body: busy)
+        guard case .busy(nil) = DesklinkFailure.http(status: 409, path: offer, body: busy)
         else { return XCTFail("Device busy must be retriable") }
+        let replace = Data(#"{"error":{"code":"already-exists","replaceSession":"6e6068ab-d0b9-420c-8269-29faee9ecc98"}}"#.utf8)
+        guard case let .busy(session) = DesklinkFailure.http(status: 409, path: offer, body: replace)
+        else { return XCTFail("Device busy must retain the replacement ID") }
+        XCTAssertEqual(session, "6e6068ab-d0b9-420c-8269-29faee9ecc98")
         for (path, body) in [(offer, other), ("/api/desklink/state", busy), (offer, Data())] {
             guard case .request(_, 409) = DesklinkFailure.http(status: 409, path: path, body: body)
             else { return XCTFail("Unrelated conflict must retain its request status") }

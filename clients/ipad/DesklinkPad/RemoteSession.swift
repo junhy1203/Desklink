@@ -179,6 +179,7 @@ final class RemoteSession: NSObject, ObservableObject {
 
     @Published private(set) var status = "연결 준비 중"
     @Published private(set) var failed = false
+    @Published private(set) var replaceSession: String?
     @Published private(set) var track: RTCVideoTrack?
     @Published var mediaSize = CGSize.zero
     @Published private(set) var fps: Double?
@@ -219,11 +220,12 @@ final class RemoteSession: NSObject, ObservableObject {
 
     init(target: RemoteTarget) { self.target = target }
 
-    func start(directory: DesklinkDirectory) {
+    func start(directory: DesklinkDirectory, replacing: String? = nil) {
         stop()
         self.directory = directory
         status = "연결 준비 중"
         failed = false
+        replaceSession = nil
         sequence = 0
         candidates = []
         received = []
@@ -235,15 +237,19 @@ final class RemoteSession: NSObject, ObservableObject {
                 await previousClose?.value
                 try Task.checkCancellation()
                 self.pendingClose = nil
-                try await self.connect(directory: directory, generation: expected)
+                try await self.connect(directory: directory, replacing: replacing, generation: expected)
             } catch is CancellationError {
+            } catch let error as DesklinkFailure {
+                guard self.generation == expected else { return }
+                self.fail(error.localizedDescription)
+                if case let .busy(replaceSession) = error { self.replaceSession = replaceSession }
             } catch {
                 if self.generation == expected { self.fail(error.localizedDescription) }
             }
         }
     }
 
-    private func connect(directory: DesklinkDirectory, generation expected: Int) async throws {
+    private func connect(directory: DesklinkDirectory, replacing: String?, generation expected: Int) async throws {
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         if case .cloud(let device) = target {
@@ -286,7 +292,8 @@ final class RemoteSession: NSObject, ObservableObject {
         }
         guard generation == expected else { throw CancellationError() }
         switch target {
-        case .cloud(let device): try await connectCloud(directory, pc: pc, device: device, generation: expected)
+        case .cloud(let device):
+            try await connectCloud(directory, pc: pc, device: device, replacing: replacing, generation: expected)
         case .local(let url, let invite): try await connectDirect(pc: pc, url: url, invite: invite, generation: expected)
         #if DEBUG && targetEnvironment(simulator)
         case .simulatorLoopback: try await simulatorLoopback(pc)
@@ -315,14 +322,14 @@ final class RemoteSession: NSObject, ObservableObject {
         return quality
     }
 
-    private func connectCloud(_ directory: DesklinkDirectory, pc: RTCPeerConnection, device: DesklinkDevice,
+    private func connectCloud(_ directory: DesklinkDirectory, pc: RTCPeerConnection, device: DesklinkDevice, replacing: String?,
                               generation expected: Int) async throws {
-        if pc.iceGatheringState != .complete { try await Task.sleep(nanoseconds: 550_000_000) }
         guard let sdp = pc.localDescription?.sdp else { throw DesklinkFailure.response }
         struct OfferResponse: Decodable { let session: String }
-        let request: [String: Any] = [
+        var request: [String: Any] = [
             "device": device.id, "offer": ["version": 1, "trickle": true, "SDP": ["type": "offer", "sdp": sdp], "quality": offerQuality]
         ]
+        if let replacing { request["replace"] = replacing }
         let retryUntil = Date().addingTimeInterval(25)
         var offer: OfferResponse
         while true {
@@ -330,7 +337,7 @@ final class RemoteSession: NSObject, ObservableObject {
             do {
                 offer = try await directory.call("offer", request)
                 break
-            } catch DesklinkFailure.busy where Date() < retryUntil {
+            } catch DesklinkFailure.busy(let replaceSession) where replaceSession == nil && Date() < retryUntil {
                 status = "이전 연결이 종료되기를 기다리는 중"
                 try await Task.sleep(nanoseconds: 1_500_000_000)
             } catch DesklinkFailure.unavailable where Date() < retryUntil {
@@ -376,7 +383,7 @@ final class RemoteSession: NSObject, ObservableObject {
                     }
                 }
             }
-            try await Task.sleep(nanoseconds: receivedVideo ? 2_000_000_000 : 550_000_000)
+            try await Task.sleep(nanoseconds: receivedVideo ? 2_000_000_000 : 350_000_000)
         }
     }
 
@@ -502,7 +509,7 @@ final class RemoteSession: NSObject, ObservableObject {
                 for second in 1...20 {
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                     guard let self, !self.receivedVideo else { return }
-                    if second >= 5 && !refreshed && self.sendQuality() {
+                    if second >= 5 && !refreshed && self.sendQuality(refresh: true) {
                         refreshed = true
                         self.status = "첫 화면 다시 요청 중"
                     }
@@ -595,9 +602,11 @@ final class RemoteSession: NSObject, ObservableObject {
         if fps != sentFPS || mbps != sentMbps { _ = sendQuality() }
     }
 
-    private func sendQuality() -> Bool {
+    private func sendQuality(refresh: Bool = false) -> Bool {
+        var payload = quality
+        payload["refresh"] = refresh
         guard let tuning, tuning.readyState == .open,
-              let data = try? JSONSerialization.data(withJSONObject: quality),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
               tuning.sendData(RTCDataBuffer(data: data, isBinary: false)) else { return false }
         sentFPS = targetFPS
         sentMbps = targetMbps
@@ -625,6 +634,7 @@ final class RemoteSession: NSObject, ObservableObject {
 #if DEBUG && targetEnvironment(simulator)
 extension RemoteSession {
     private func simulatorLoopback(_ receiver: RTCPeerConnection) async throws {
+        simulatorPhase("starting sender")
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
@@ -639,11 +649,14 @@ extension RemoteSession {
         _ = sender.add(audio, streamIds: ["simulator"])
 
         let offer = try await gatheredDescription(receiver)
+        simulatorPhase("applying offer")
         try await sender.setRemoteDescription(offer)
         let answer = try await sender.answer(for: constraints)
         try await sender.setLocalDescription(answer)
         let gathered = try await gatheredDescription(sender)
+        simulatorPhase("applying answer")
         try await apply(SignalDescription(type: "answer", sdp: gathered.sdp), pc: receiver)
+        simulatorPhase("feeding frames")
 
         var pixel: CVPixelBuffer?
         guard CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess,
@@ -660,6 +673,11 @@ extension RemoteSession {
             source.capturer(capturer, didCapture: frame)
             try await Task.sleep(nanoseconds: 33_000_000)
         }
+    }
+
+    private func simulatorPhase(_ message: String) {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("desklink-connection-phase")
+        try? Data(message.utf8).write(to: path, options: .atomic)
     }
 
     private func gatheredDescription(_ peer: RTCPeerConnection) async throws -> RTCSessionDescription {

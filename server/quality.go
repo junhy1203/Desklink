@@ -67,17 +67,24 @@ func (q Quality) args(d display) []string {
 	}
 	return append(args, "-an", "-c:v", "h264_nvenc", "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-profile:v", "baseline", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
 }
-func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, updates chan Quality) {
+func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, last Quality, updates chan Quality) {
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
-		var q Quality
-		if !m.IsString || len(m.Data) > 512 || json.Unmarshal(m.Data, &q) != nil {
+		var message struct {
+			Quality
+			Refresh *bool
+		}
+		if !m.IsString || len(m.Data) > 512 || json.Unmarshal(m.Data, &message) != nil {
 			return
 		}
-		q, err := q.normalized()
+		q, err := message.Quality.normalized()
 		if err != nil {
 			return
 		}
 		q = limitQuality(ctx, q)
+		if q == last && message.Refresh != nil && !*message.Refresh {
+			return
+		}
+		last = q
 		select {
 		case <-updates:
 		default:
@@ -135,7 +142,6 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 				return fmt.Errorf("capture recovery exhausted")
 			}
 		}
-		displays.controls.suspend(true)
 		if failures > 0 {
 			select {
 			case <-ctx.Done():

@@ -113,11 +113,12 @@ func (a *admission) command(s string) {
 }
 
 type offer struct {
-	Quality Quality
-	Version int
-	Code    string
-	SDP     webrtc.SessionDescription
-	Trickle bool
+	Quality    Quality
+	Version    int
+	Code       string
+	SDP        webrtc.SessionDescription
+	Trickle    bool
+	iceServers []webrtc.ICEServer
 }
 
 func sameOrigin(r *http.Request) bool {

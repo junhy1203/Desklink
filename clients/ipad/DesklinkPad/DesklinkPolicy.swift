@@ -2,7 +2,8 @@ import Foundation
 import Security
 
 enum DesklinkFailure: LocalizedError {
-    case response, loggedOut, offline, signing, timeout, closed, busy, unavailable
+    case response, loggedOut, offline, signing, timeout, closed, unavailable
+    case busy(replaceSession: String?)
     case request(phase: String, status: Int)
     case direct(String)
 
@@ -12,11 +13,12 @@ enum DesklinkFailure: LocalizedError {
         case 404: return .offline
         case 409 where path == "/api/desklink/offer":
             struct FailureResponse: Decodable {
-                struct Detail: Decodable { let code: String }
+                struct Detail: Decodable { let code: String; let replaceSession: UUID? }
                 let error: Detail
             }
-            if (try? JSONDecoder().decode(FailureResponse.self, from: body))?.error.code == "already-exists" {
-                return .busy
+            if let detail = (try? JSONDecoder().decode(FailureResponse.self, from: body))?.error,
+               detail.code == "already-exists" {
+                return .busy(replaceSession: detail.replaceSession?.uuidString.lowercased())
             }
         case 502, 503, 504: return .unavailable
         default: break

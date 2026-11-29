@@ -31,6 +31,7 @@ type controls struct {
 	lastPointerReset uint32 // Most recent ordered click or release-all.
 	closed           bool
 	suspended        bool
+	activeDisplay    uint64
 }
 
 func (c *controls) suspend(on bool) {
@@ -47,7 +48,7 @@ func (c *controls) suspend(on bool) {
 func (c *controls) activateDisplay(handle uint64) {
 	c.Lock()
 	defer c.Unlock()
-	if c.closed {
+	if c.closed || (!c.suspended && c.activeDisplay == handle) {
 		return
 	}
 	var b [16]byte
@@ -55,6 +56,9 @@ func (c *controls) activateDisplay(handle uint64) {
 	binary.LittleEndian.PutUint64(b[8:], handle)
 	n, err := c.pipe.Write(b[:])
 	c.suspended = err != nil || n != len(b)
+	if !c.suspended {
+		c.activeDisplay = handle
+	}
 }
 
 func (c *controls) accept(label string, b []byte) {
@@ -110,7 +114,7 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(500 * time.Millisecond)
+		ticker := time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
 		seen := make(map[string]bool)
 		for ctx.Err() == nil {
@@ -304,7 +308,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			return
 		}
 		if label == "quality" {
-			qualityChannel(ctx, dc, updates)
+			qualityChannel(ctx, dc, q, updates)
 			return
 		}
 		if label != "control" && label != "motion" {
