@@ -14,6 +14,7 @@
 #include <dxgi.h>
 #include <fcntl.h>
 #include <io.h>
+#include <mutex>
 #include <windows.h>
 
 // This process inherits a private stdin pipe from the approved session.
@@ -74,6 +75,29 @@ public:
 class TouchScreen {
   std::array<POINTER_TOUCH_INFO, 10> slots{};
   bool initialized = false;
+  bool confirmed = false;
+  std::mutex mutex;
+  PTP_TIMER timer = nullptr;
+
+  void cancelContacts() {
+    for (auto &s : slots)
+      if (s.pointerInfo.pointerFlags)
+        s.pointerInfo.pointerFlags = POINTER_FLAG_UP | POINTER_FLAG_CANCELED;
+    frame();
+    slots = {};
+    if (timer) SetThreadpoolTimer(timer, nullptr, 0, 0);
+  }
+  void reportError() {
+    puts("touch-error");
+    fflush(stdout);
+    confirmed = false;
+    cancelContacts();
+  }
+  static void CALLBACK refresh(PTP_CALLBACK_INSTANCE, void *context, PTP_TIMER) {
+    auto &touch = *static_cast<TouchScreen *>(context);
+    std::lock_guard guard(touch.mutex);
+    if (!touch.frame()) touch.reportError();
+  }
   bool frame() {
     std::array<POINTER_TOUCH_INFO, 10> contacts{};
     UINT count = 0;
@@ -95,50 +119,66 @@ class TouchScreen {
       POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE;
 
 public:
-  void release() {
-    for (auto &s : slots)
-      if (s.pointerInfo.pointerFlags)
-        s.pointerInfo.pointerFlags = POINTER_FLAG_UP | POINTER_FLAG_CANCELED;
-    frame();
-    slots = {};
+  ~TouchScreen() {
+    if (timer) {
+      SetThreadpoolTimer(timer, nullptr, 0, 0);
+      WaitForThreadpoolTimerCallbacks(timer, TRUE);
+      CloseThreadpoolTimer(timer);
+    }
   }
-  bool event(const Event &e, const RECT &r) {
+  void release() {
+    std::lock_guard guard(mutex);
+    cancelContacts();
+  }
+  void event(const Event &e, const RECT &r) {
+    std::lock_guard guard(mutex);
     unsigned id = e.flags >> 2, phase = e.flags & 3;
     if (id >= slots.size() || phase > 2)
-      return true;
+      return;
     auto &s = slots[id];
     if ((phase == 0) != (s.pointerInfo.pointerFlags == 0))
-      return true;
+      return;
     if (!initialized) {
-      if (!InitializeTouchInjection(UINT(slots.size()), TOUCH_FEEDBACK_DEFAULT))
-        return false;
+      if (!InitializeTouchInjection(UINT(slots.size()), TOUCH_FEEDBACK_DEFAULT)) { reportError(); return; }
       initialized = true;
+    }
+    if (!timer) {
+      timer = CreateThreadpoolTimer(refresh, this, nullptr);
+      if (!timer) { reportError(); return; }
     }
     POINT point{
         r.left + MulDiv(std::clamp(e.x, 0, 65535), r.right - r.left - 1, 65535),
         r.top + MulDiv(std::clamp(e.y, 0, 65535), r.bottom - r.top - 1, 65535)};
-    bool moved = point.x != s.pointerInfo.ptPixelLocation.x ||
-                 point.y != s.pointerInfo.ptPixelLocation.y;
     s.pointerInfo.pointerType = PT_TOUCH;
     s.pointerInfo.pointerId = id + 1;
     s.pointerInfo.ptPixelLocation = point;
     s.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE;
     s.rcContact = {point.x - 2, point.y - 2, point.x + 2, point.y + 2};
     s.pressure = 512;
-    if (phase == 2 && moved) {
+    // Windows validates UP against the last UPDATE even for a stationary tap.
+    if (phase == 2) {
       s.pointerInfo.pointerFlags = moving;
-      if (!frame())
-        return false;
+      if (!frame()) { reportError(); return; }
     }
     s.pointerInfo.pointerFlags =
         phase == 0
             ? POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
         : phase == 1 ? moving
                      : POINTER_FLAG_UP;
-    if (!frame())
-      return false;
+    if (!frame()) { reportError(); return; }
     s.pointerInfo.pointerFlags = phase == 2 ? 0 : moving;
-    return true;
+    if (phase == 0) {
+      // Windows cancels idle injected contacts. Keep stationary fingers down
+      // independently of receiver timers, network jitter and long presses.
+      LARGE_INTEGER delay{};
+      delay.QuadPart = -300000;
+      FILETIME due{delay.LowPart, static_cast<DWORD>(delay.HighPart)};
+      SetThreadpoolTimer(timer, &due, 30, 0);
+      if (!confirmed) { puts("touch-injected"); fflush(stdout); confirmed = true; }
+    } else if (phase == 2 && std::none_of(slots.begin(), slots.end(),
+        [](const auto &slot) { return slot.pointerInfo.pointerFlags != 0; })) {
+      SetThreadpoolTimer(timer, nullptr, 0, 0);
+    }
   }
 };
 static bool emit(INPUT in) { return SendInput(1, &in, sizeof(in)) == 1; }
@@ -222,7 +262,6 @@ int main(int argc, char **argv) {
   TouchScreen touch;
   Pen pen;
   bool penConfirmed = false;
-  bool touchConfirmed=false;
   bool lockAtEnd = false;
   const DWORD down[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
                         MOUSEEVENTF_RIGHTDOWN};
@@ -305,11 +344,7 @@ int main(int argc, char **argv) {
         puts("pen-injected"); fflush(stdout); penConfirmed = true;
       }
     } else if (e.op == 8) {
-      if (!touch.event(e, r)) {
-        puts("touch-error");fflush(stdout);touch.release();touchConfirmed=false;
-      } else if(!touchConfirmed && (e.flags&3)==0) {
-        puts("touch-injected");fflush(stdout);touchConfirmed=true;
-      }
+      touch.event(e, r);
     } else if (e.op == 9 && e.x >= 0 && e.x <= 0xffff) {
       INPUT in{};
       in.type = INPUT_KEYBOARD;

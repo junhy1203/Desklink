@@ -6,6 +6,14 @@
 #include <cstdlib>
 
 static constexpr int closeButtonId = 100;
+static constexpr UINT centerMouse = WM_APP + 1;
+static DWORD WINAPI fixtureCommands(void* arg) {
+    char command[32];
+    while (fgets(command, sizeof(command), stdin))
+        if (!strcmp(command, "center\n"))
+            PostMessageW(static_cast<HWND>(arg), centerMouse, 0, 0);
+    return 0;
+}
 static DWORD WINAPI expireTarget(void* arg) {
     Sleep(static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(arg)));
     // This independent deadline also works if the UI thread stops dispatching.
@@ -14,6 +22,19 @@ static DWORD WINAPI expireTarget(void* arg) {
 
 LRESULT CALLBACK proc(HWND w, UINT m, WPARAM k, LPARAM l) {
     static bool clicked=false;
+    if (m == centerMouse) {
+        POINT point{200, 80};
+        ClientToScreen(w, &point);
+        INPUT in{};
+        in.type = INPUT_MOUSE;
+        in.mi.dx = MulDiv(point.x - GetSystemMetrics(SM_XVIRTUALSCREEN), 65535, GetSystemMetrics(SM_CXVIRTUALSCREEN)-1);
+        in.mi.dy = MulDiv(point.y - GetSystemMetrics(SM_YVIRTUALSCREEN), 65535, GetSystemMetrics(SM_CYVIRTUALSCREEN)-1);
+        in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        if (WindowFromPoint(point) == w && SendInput(1, &in, sizeof(in)) == 1)
+            puts("MOUSE_CENTERED");
+        else puts("MOUSE_TARGET_OBSCURED");
+        return 0;
+    }
     if ((m == WM_KEYDOWN && k == VK_ESCAPE) ||
         (m == WM_COMMAND && LOWORD(k) == closeButtonId) || m == WM_CLOSE) {
         DestroyWindow(w);
@@ -22,11 +43,6 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM k, LPARAM l) {
     if(m==WM_POINTERDOWN || m==WM_POINTERUP) {
         POINTER_INPUT_TYPE type{};
         if(GetPointerType(GET_POINTERID_WPARAM(k),&type) && type==PT_PEN) {
-            if(m==WM_POINTERUP) {
-                POINTER_INFO pen{};
-                if(GetPointerInfo(GET_POINTERID_WPARAM(k), &pen))
-                    SetCursorPos(pen.ptPixelLocation.x, pen.ptPixelLocation.y);
-            }
             puts(m==WM_POINTERDOWN?"PEN_DOWN":"PEN_UP");
             return 0;
         }
@@ -116,6 +132,9 @@ int main(int argc,char** argv){
         (r.left+r.right)/2-200+frame.left,(r.top+r.bottom)/2-80+frame.top,
         frame.right-frame.left,frame.bottom-frame.top,nullptr,nullptr,wc.hInstance,nullptr);
     if(!w)return 2;
+    HANDLE commands = CreateThread(nullptr, 0, fixtureCommands, w, 0, nullptr);
+    if (!commands) return 2;
+    CloseHandle(commands);
     RAWINPUTDEVICE mouseDevice{1,2,0,w};
     if(!RegisterRawInputDevices(&mouseDevice,1,sizeof(mouseDevice)))return 2;
     if (!CreateWindowW(L"BUTTON",L"\uc2dc\ud5d8 \uc885\ub8cc",WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
