@@ -14,7 +14,7 @@ try{
  await page.getByRole('heading',{name:'내 컴퓨터'}).waitFor();
  const status=await page.evaluate(async()=> (await fetch('/api/desklink/list',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status);
  assert.ok([401,403].includes(status));
- const download=await page.getByRole('link',{name:'Windows 호스트 앱 다운로드'}).getAttribute('href');
+ const download=await page.getByRole('link',{name:/Windows 호스트 다운로드/}).getAttribute('href');
  assert.ok(download?.endsWith('Desklink-Windows.msi'));
  const digest=await page.evaluate(async path=>{
    const res=await fetch(path);
