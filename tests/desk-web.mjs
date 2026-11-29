@@ -36,7 +36,7 @@ try {
   });
   const digest = v => createHash("sha256").update(v).digest("base64url");
   const strip = sdp => sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)\r?\n/gm,"");
-  let loggedIn = false, challenge, answer, exchanges = 0, trickled = 0;
+  let loggedIn = false, challenge, answer, exchanges = 0, trickled = 0, takeoverRequests = 0;
   let firstState = true;
   const errors = [];
   await page.route("**/*",async route => {
@@ -70,6 +70,11 @@ try {
         case "list": return ok({devices:[{id:"device-test",name:"ICE test PC",online:true}]});
         case "ice-config": return ok({iceServers:[]});
         case "offer": {
+          if (!b.replace) {
+            return route.fulfill({status:409,json:{error:{code:"already-exists",replaceSession:"active-session"}}});
+          }
+          assert.equal(b.replace,"active-session");
+          takeoverRequests++;
           assert.equal(b.offer.trickle,true);
           const offer = {...b.offer.SDP,sdp:strip(b.offer.SDP.sdp)};
           answer = await host.evaluate(async offer => {
@@ -137,9 +142,15 @@ try {
   assert.equal(new URL(page.url()).hash,"#link=pair-fixture&name=Desktop");
   assert.equal(new URL(page.url()).search,"");
   assert.equal(exchanges,1);
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button",{name:"연결",exact:true}).click();
+  await page.locator(".deskFeedback").getByText("이 PC에서 다른 연결을 사용 중입니다.",{exact:true}).waitFor();
+  assert.equal(takeoverRequests,0);
+  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button",{name:"연결",exact:true}).click();
   await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
   assert.ok(trickled>0);
+  assert.equal(takeoverRequests,1);
   await page.setViewportSize({width:740,height:360});
   const menu=page.getByRole("button",{name:"세션 설정",exact:true});
   await menu.waitFor();
@@ -176,7 +187,8 @@ try {
   await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps < 12));
   await page.evaluate(()=>window.lossFixture="stalled");
   await host.waitForFunction(()=>window.qualityUpdates.some((q,i,a)=>
-    i > 0 && q.mbps < 12 && JSON.stringify(q) === JSON.stringify(a[i-1])
+    i > 0 && q.mbps < 12 && q.refresh === true &&
+    JSON.stringify({...q,refresh:false}) === JSON.stringify(a[i-1])
   ),null,{timeout:22000});
   await drawer.getByRole("button",{name:"조작",exact:true}).click();
   await drawer.getByRole("button",{name:"보기 전용",exact:true}).click();
@@ -185,5 +197,5 @@ try {
   await drawer.waitFor({state:"hidden"});
   assert.equal(await page.locator(".stage button:visible").count(),1);
   assert.equal(errors.length,0,errors[0]?.stack);
-  console.log("PASS PKCE, trickle-only WebRTC, single floating menu, landscape bounds, rotation, Unicode keyboard, game key down/up, host setting acknowledgement and view-only mode");
+  console.log("PASS PKCE, confirmed takeover, trickle WebRTC, rotation, Unicode input, game keys, host tools, explicit refresh and view-only mode");
 } finally { await browser.close(); }
