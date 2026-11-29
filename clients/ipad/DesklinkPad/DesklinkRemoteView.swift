@@ -57,12 +57,6 @@ struct DesklinkRemoteView: View {
                         .transition(.opacity)
                 }
                 if session.track != nil { floating(in: screen.size) }
-                if pad && !panel && session.status == "연결됨" {
-                    HStack {
-                        MouseButton(title: "좌클릭", flags: 0, session: session)
-                        MouseButton(title: "우클릭", flags: 4, session: session)
-                    }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                }
                 if scenePhase != .active { Color.black.accessibilityHidden(true) }
             }
             .foregroundStyle(.white)
@@ -214,24 +208,6 @@ struct DesklinkRemoteView: View {
     private func sendText() {
         session.typeText(text)
         text = ""
-    }
-}
-
-private struct MouseButton: View {
-    let title: String
-    let flags: UInt8
-    let session: RemoteSession
-    @State private var down = false
-    var body: some View {
-        Text(title).padding(12).background(.thinMaterial, in: Capsule())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
-                if !down { down = true; session.send(7, flags: flags | 1) }
-            }.onEnded { _ in release() }).onDisappear { release() }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { session.send(7, flags: flags | 1); session.send(7, flags: flags) }
-    }
-    private func release() {
-        if down { down = false; session.send(7, flags: flags) }
     }
 }
 
