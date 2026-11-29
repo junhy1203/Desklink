@@ -99,6 +99,7 @@ final class RemoteSession: NSObject, ObservableObject {
     private var socketTransport: URLSession?
     private var socket: URLSessionWebSocketTask?
     private var work: Task<Void, Never>?
+    private var pendingClose: Task<Void, Never>?
     private var stats: Task<Void, Never>?
     private var recovery: Task<Void, Never>?
     private var firstFrameDeadline: Task<Void, Never>?
@@ -129,9 +130,13 @@ final class RemoteSession: NSObject, ObservableObject {
         candidates = []
         received = []
         let expected = generation
+        let previousClose = pendingClose
         work = Task { [weak self] in
             guard let self else { return }
             do {
+                await previousClose?.value
+                try Task.checkCancellation()
+                self.pendingClose = nil
                 try await self.connect(directory: directory, generation: expected)
             } catch is CancellationError {
             } catch {
@@ -214,9 +219,24 @@ final class RemoteSession: NSObject, ObservableObject {
         if pc.iceGatheringState != .complete { try await Task.sleep(nanoseconds: 550_000_000) }
         guard let sdp = pc.localDescription?.sdp else { throw DesklinkFailure.response }
         struct OfferResponse: Decodable { let session: String }
-        let offer: OfferResponse = try await directory.call("offer", [
+        let request: [String: Any] = [
             "device": device.id, "offer": ["version": 1, "trickle": true, "SDP": ["type": "offer", "sdp": sdp], "quality": offerQuality]
-        ])
+        ]
+        let retryUntil = Date().addingTimeInterval(25)
+        var offer: OfferResponse
+        while true {
+            try Task.checkCancellation()
+            do {
+                offer = try await directory.call("offer", request)
+                break
+            } catch DesklinkFailure.busy where Date() < retryUntil {
+                status = "이전 연결이 종료되기를 기다리는 중"
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            } catch DesklinkFailure.unavailable where Date() < retryUntil {
+                status = "연결 서버 응답을 다시 기다리는 중"
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
         guard generation == expected else {
             _ = try? await directory.send("close", ["session": offer.session])
             throw CancellationError()
@@ -235,6 +255,9 @@ final class RemoteSession: NSObject, ObservableObject {
                 signal = try await directory.call("state", ["session": offer.session, "candidates": batch])
                 lastSuccess = Date()
             } catch let error as URLError where Date().timeIntervalSince(lastSuccess) < 8 && error.code != .cancelled {
+                try await Task.sleep(nanoseconds: 650_000_000)
+                continue
+            } catch DesklinkFailure.unavailable where Date().timeIntervalSince(lastSuccess) < 8 {
                 try await Task.sleep(nanoseconds: 650_000_000)
                 continue
             }
@@ -289,7 +312,7 @@ final class RemoteSession: NSObject, ObservableObject {
             guard generation == expected else { throw CancellationError() }
             guard case .string(let text) = message else { throw DesklinkFailure.response }
             let signal = try JSONDecoder().decode(DirectSignalState.self, from: Data(text.utf8))
-            if signal.error != nil { throw DesklinkFailure.rejected }
+            if let error = signal.error { throw DesklinkFailure.direct(error) }
             if let pending = signal.pending { status = "호스트 승인 대기 · " + String(pending.prefix(16)) }
             if let answer = signal.answer, !answered {
                 try await apply(answer, pc: pc)
@@ -345,7 +368,7 @@ final class RemoteSession: NSObject, ObservableObject {
         toolNotice = nil
         if let id = cloudSession, let directory {
             cloudSession = nil
-            Task { _ = try? await directory.send("close", ["session": id]) }
+            pendingClose = Task { _ = try? await directory.send("close", ["session": id]) }
         }
     }
 

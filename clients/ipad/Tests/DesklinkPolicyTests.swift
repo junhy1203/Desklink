@@ -44,4 +44,24 @@ final class DesklinkPolicyTests: XCTestCase {
         XCTAssertTrue(DesklinkPolicy.token(second))
         XCTAssertNotEqual(first, second)
     }
+
+    func testOnlyExistingOfferConflictIsRetriedAsBusy() {
+        let busy = Data(#"{"error":{"code":"already-exists","message":"device busy"}}"#.utf8)
+        let other = Data(#"{"error":{"code":"aborted"}}"#.utf8)
+        let offer = "/api/desklink/offer"
+        guard case .busy = DesklinkFailure.http(status: 409, path: offer, body: busy)
+        else { return XCTFail("Device busy must be retriable") }
+        for (path, body) in [(offer, other), ("/api/desklink/state", busy), (offer, Data())] {
+            guard case .request(_, 409) = DesklinkFailure.http(status: 409, path: path, body: body)
+            else { return XCTFail("Unrelated conflict must retain its request status") }
+        }
+    }
+
+    func testSignalingErrorsPreserveStageAndDistinguishTemporaryOutage() {
+        let path = "/api/desklink/state"
+        guard case .unavailable = DesklinkFailure.http(status: 503, path: path, body: Data())
+        else { return XCTFail("A temporary outage must be retriable") }
+        XCTAssertEqual(DesklinkFailure.http(status: 429, path: path, body: Data()).errorDescription,
+                       "연결 상태 확인에 실패했습니다. (HTTP 429)")
+    }
 }

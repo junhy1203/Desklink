@@ -1,6 +1,52 @@
 import Foundation
 import Security
 
+enum DesklinkFailure: LocalizedError {
+    case response, loggedOut, offline, signing, timeout, closed, busy, unavailable
+    case request(phase: String, status: Int)
+    case direct(String)
+
+    static func http(status: Int, path: String, body: Data) -> Self {
+        switch status {
+        case 401, 403: return .loggedOut
+        case 404: return .offline
+        case 409 where path == "/api/desklink/offer":
+            struct FailureResponse: Decodable {
+                struct Detail: Decodable { let code: String }
+                let error: Detail
+            }
+            if (try? JSONDecoder().decode(FailureResponse.self, from: body))?.error.code == "already-exists" {
+                return .busy
+            }
+        case 502, 503, 504: return .unavailable
+        default: break
+        }
+        let phase: String
+        switch path {
+        case "/api/desklink/ice-config": phase = "네트워크 설정"
+        case "/api/desklink/offer": phase = "연결 요청"
+        case "/api/desklink/state": phase = "연결 상태 확인"
+        default: phase = "서버 요청"
+        }
+        return .request(phase: phase, status: status)
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .response: return "Desklink 응답을 확인할 수 없습니다."
+        case .loggedOut: return "Google 계정으로 다시 로그인하세요."
+        case .offline: return "호스트가 오프라인이거나 연결 요청이 만료됐습니다."
+        case .signing: return "이 기기의 Keychain에 로그인 정보를 저장할 수 없습니다."
+        case .timeout: return "연결 응답 시간이 초과됐습니다."
+        case .closed: return "연결이 종료되었습니다."
+        case .busy: return "호스트에서 다른 연결을 사용 중입니다. 그 연결을 종료한 뒤 다시 시도하세요."
+        case .unavailable: return "연결 서버가 잠시 응답하지 않습니다."
+        case let .request(phase, status): return "\(phase)에 실패했습니다. (HTTP \(status))"
+        case let .direct(message): return "직접 연결 · " + String(message.prefix(160))
+        }
+    }
+}
+
 struct DesklinkOrigin: Equatable {
     let host: String
     let port: Int

@@ -18,22 +18,6 @@ struct DesklinkAccount: Decodable {
     let email: String
 }
 
-enum DesklinkFailure: LocalizedError {
-    case response, loggedOut, rejected, offline, signing, timeout, closed
-
-    var errorDescription: String? {
-        switch self {
-        case .response: return "Desklink 응답을 확인할 수 없습니다."
-        case .loggedOut: return "Google 계정으로 다시 로그인하세요."
-        case .rejected: return "호스트 또는 서버가 요청을 거부했습니다."
-        case .offline: return "호스트가 오프라인이거나 연결 요청이 만료됐습니다."
-        case .signing: return "이 기기의 Keychain에 로그인 정보를 저장할 수 없습니다."
-        case .timeout: return "연결 응답 시간이 초과됐습니다."
-        case .closed: return "연결이 종료되었습니다."
-        }
-    }
-}
-
 private final class ExactOriginDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -262,11 +246,9 @@ final class DesklinkDirectory: NSObject, ObservableObject, ASWebAuthenticationPr
         let (data, response) = try await transport.data(for: request)
         guard let response = response as? HTTPURLResponse, let returned = response.url,
               DesklinkPolicy.homeOrigin.owns(returned), data.count <= 512 * 1024 else { throw DesklinkFailure.response }
-        switch response.statusCode {
-        case 200...299: return (data, response)
-        case 401, 403: throw DesklinkFailure.loggedOut
-        case 404: throw DesklinkFailure.offline
-        default: throw DesklinkFailure.rejected
+        if !(200...299).contains(response.statusCode) {
+            throw DesklinkFailure.http(status: response.statusCode, path: path, body: data)
         }
+        return (data, response)
     }
 }
