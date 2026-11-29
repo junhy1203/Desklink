@@ -7,6 +7,7 @@ import {chromium} from "../clients/web/node_modules/playwright-core/index.mjs";
 const desk = "https://desk.junhyuk.site";
 const word = "https://word.junhyuk.site";
 const dist = new URL("../clients/web/dist/", import.meta.url);
+const watchOnly = process.env.DESK_TEST_VIEW_ONLY === "1";
 const browser = await chromium.launch({executablePath:process.env.DESK_BROWSER || "C:/Program Files/Google/Chrome/Application/chrome.exe"});
 try {
   const page = await browser.newPage();
@@ -70,10 +71,15 @@ try {
         case "list": return ok({devices:[{id:"device-test",name:"ICE test PC",online:true}]});
         case "ice-config": return ok({iceServers:[]});
         case "offer": {
-          if (!b.replace) {
+          if (!b.replace && !b.mode) {
             return route.fulfill({status:409,json:{error:{code:"already-exists",replaceSession:"active-session",canView:true}}});
           }
-          assert.equal(b.replace,"active-session");
+          if (watchOnly) {
+            assert.equal(b.mode,"view");
+            assert.equal(b.replace,undefined);
+          } else {
+            assert.equal(b.replace,"active-session");
+          }
           takeoverRequests++;
           assert.equal(b.offer.trickle,true);
           const offer = {...b.offer.SDP,sdp:strip(b.offer.SDP.sdp)};
@@ -149,7 +155,7 @@ try {
   await page.locator(".deskFeedback").getByText("이 PC에서 다른 연결을 사용 중입니다.",{exact:true}).waitFor();
   assert.equal(takeoverRequests,0);
   await page.getByRole("button",{name:"연결",exact:true}).click();
-  await conflict.getByRole("button",{name:"기존 연결 종료 후 연결",exact:true}).click();
+  await conflict.getByRole("button",{name:watchOnly?"함께 보기":"기존 연결 종료 후 연결",exact:true}).click();
   await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
   assert.ok(trickled>0);
   assert.equal(takeoverRequests,1);
@@ -165,6 +171,15 @@ try {
   assert.equal(await page.locator(".stage.rotated").count(),1);
   const surface = await page.locator("video").evaluate(v => [v.clientWidth, v.clientHeight].map(n => Math.round(n * devicePixelRatio)));
   await host.waitForFunction(([w,h])=>window.qualityUpdates?.some(q=>q.width===w && q.height===h),surface);
+  if (watchOnly) {
+    await drawer.getByText("보기 전용",{exact:true}).first().waitFor();
+    await drawer.getByRole("button",{name:"닫기",exact:true}).click();
+    await page.locator("video").click();
+    await page.keyboard.press("a");
+    assert.deepEqual(await host.evaluate(()=>window.ops),[]);
+    assert.equal(errors.length,0,errors[0]?.stack);
+    console.log("PASS spectator video, independent quality update and blocked mouse/keyboard input");
+  } else {
   await drawer.getByRole("button",{name:"키보드",exact:true}).click();
   await drawer.getByRole("textbox",{name:"원격 PC에 입력할 텍스트"}).fill("한글");
   await drawer.getByRole("button",{name:"입력",exact:true}).click();
@@ -200,4 +215,5 @@ try {
   assert.equal(await page.locator(".stage button:visible").count(),1);
   assert.equal(errors.length,0,errors[0]?.stack);
   console.log("PASS PKCE, confirmed takeover, trickle WebRTC, rotation, Unicode input, game keys, host tools, explicit refresh and view-only mode");
+  }
 } finally { await browser.close(); }
