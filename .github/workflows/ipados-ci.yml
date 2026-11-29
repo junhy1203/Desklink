@@ -3,9 +3,6 @@ name: iPadOS CI
 on:
   push:
     branches: [main, 'codex/ipados-native']
-    paths:
-      - 'clients/ipad/**'
-      - '.github/workflows/ipados-ci.yml'
   pull_request:
     paths:
       - 'clients/ipad/**'
@@ -39,6 +36,27 @@ jobs:
           set -o pipefail
           mkdir -p build/ipad
           bash clients/ipad/build.sh simulator 2>&1 | tee build/ipad/simulator.log
+      - name: Test login and direct-address policy
+        run: |
+          set -o pipefail
+          xcrun swift test --package-path clients/ipad --scratch-path build/ipad/policy 2>&1 | tee build/ipad/policy-tests.log
+      - name: Install and launch on an iPad simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | sort_by(.key) | reverse[] | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")) | .value[] | select(.name == "iPad (A16)")] | first | .udid')"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$device" build/ipad/derived/Build/Products/Debug-iphonesimulator/Desklink.app
+          xcrun simctl ui "$device" appearance dark
+          launch="$(xcrun simctl launch "$device" site.junhyuk.desklink.ipad -desklink.theme system)"
+          printf '%s\n' "$launch" | tee build/ipad/simulator-launch.log
+          sleep 3
+          kill -0 "${launch##*: }"
+          xcrun simctl io "$device" screenshot build/ipad/dashboard-dark.png
+          xcrun simctl ui "$device" appearance light
+          sleep 1
+          xcrun simctl io "$device" screenshot build/ipad/dashboard-light.png
       - name: Preserve build result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -46,6 +64,9 @@ jobs:
           name: desklink-ipad-simulator
           path: |
             build/ipad/simulator.log
+            build/ipad/policy-tests.log
+            build/ipad/simulator-launch.log
+            build/ipad/dashboard-*.png
             build/ipad/derived/Build/Products/Debug-iphonesimulator/Desklink.app
           retention-days: 7
           if-no-files-found: warn

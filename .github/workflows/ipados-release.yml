@@ -1,0 +1,89 @@
+name: iPadOS signed release
+
+on:
+  workflow_dispatch:
+    inputs:
+      method:
+        description: Apple distribution method
+        type: choice
+        options: [release-testing, app-store-connect]
+        default: release-testing
+      upload_testflight:
+        description: Upload the App Store Connect build for internal TestFlight processing
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ipados-signed-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'junhy1203/Desklink' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: macos-26
+    timeout-minutes: 35
+    environment: ipados-signing
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm the protected source passed CI and security checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          for workflow in ipados-ci.yml security.yml; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$GITHUB_SHA&status=success&per_page=20" --jq '.total_count')"
+            [[ "$count" -gt 0 ]]
+          done
+      - name: Archive, export and verify the signed IPA
+        env:
+          EXPORT_METHOD: ${{ inputs.method }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+        run: |
+          # CFBundleVersion supports three short integer components.
+          export DESKLINK_IPAD_BUILD_NUMBER="1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          bash clients/ipad/sign.sh "$EXPORT_METHOD"
+          cd build/ipad
+          shasum -a 256 Desklink-iPadOS.ipa > Desklink-iPadOS.ipa.sha256
+      - name: Store the IPA and checksum privately
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desklink-ipados-signed
+          path: |
+            build/ipad/Desklink-iPadOS.ipa
+            build/ipad/Desklink-iPadOS.ipa.sha256
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload explicitly approved internal TestFlight build
+        if: inputs.upload_testflight
+        env:
+          EXPORT_METHOD: ${{ inputs.method }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          [[ "$EXPORT_METHOD" == app-store-connect ]]
+          : "${ASC_KEY_ID:?Set the App Store Connect key ID.}"
+          : "${ASC_ISSUER_ID:?Set the App Store Connect issuer ID.}"
+          : "${ASC_PRIVATE_KEY:?Set the App Store Connect private key.}"
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]+$ ]]
+          umask 077
+          key_dir="$(mktemp -d)"
+          key_path="$key_dir/AuthKey_$ASC_KEY_ID.p8"
+          trap 'rm -f -- "$key_path"; rmdir "$key_dir"' EXIT
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$key_path"
+          unset ASC_PRIVATE_KEY
+          API_PRIVATE_KEYS_DIR="$key_dir" xcrun altool --upload-app --type ios \
+            --file build/ipad/Desklink-iPadOS.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
