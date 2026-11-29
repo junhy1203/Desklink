@@ -9,9 +9,7 @@ let package = Package(
             name: "DesklinkPolicy",
             path: "DesklinkPad",
             exclude: [
-                "Assets.xcassets", "DesklinkApp.swift", "DesklinkDirectory.swift",
-                "DesklinkHome.swift", "DesklinkRemoteView.swift", "Info.plist",
-                "PrivacyInfo.xcprivacy", "RemoteSession.swift"
+                "Assets.xcassets", "DesklinkApp.swift", "Info.plist", "PrivacyInfo.xcprivacy"
             ],
             sources: ["DesklinkPolicy.swift"]
         ),

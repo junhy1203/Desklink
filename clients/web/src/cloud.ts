@@ -1,4 +1,5 @@
 const deskOrigin = location.origin === "https://desk.junhyuk.site";
+export const iPadApp = navigator.userAgent.includes("DesklinkiPad/");
 const androidApp = deskOrigin && location.pathname.startsWith("/app-android/") &&
   navigator.userAgent.includes("DesklinkAndroid/");
 export const onlineApp = deskOrigin || location.pathname.startsWith("/desklink/");

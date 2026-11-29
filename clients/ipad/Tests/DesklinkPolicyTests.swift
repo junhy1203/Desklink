@@ -45,27 +45,9 @@ final class DesklinkPolicyTests: XCTestCase {
         XCTAssertNotEqual(first, second)
     }
 
-    func testOnlyExistingOfferConflictIsRetriedAsBusy() {
-        let busy = Data(#"{"error":{"code":"already-exists","message":"device busy"}}"#.utf8)
-        let other = Data(#"{"error":{"code":"aborted"}}"#.utf8)
-        let offer = "/api/desklink/offer"
-        guard case .busy(nil) = DesklinkFailure.http(status: 409, path: offer, body: busy)
-        else { return XCTFail("Device busy must be retriable") }
-        let replace = Data(#"{"error":{"code":"already-exists","replaceSession":"6e6068ab-d0b9-420c-8269-29faee9ecc98"}}"#.utf8)
-        guard case let .busy(session) = DesklinkFailure.http(status: 409, path: offer, body: replace)
-        else { return XCTFail("Device busy must retain the replacement ID") }
-        XCTAssertEqual(session, "6e6068ab-d0b9-420c-8269-29faee9ecc98")
-        for (path, body) in [(offer, other), ("/api/desklink/state", busy), (offer, Data())] {
-            guard case .request(_, 409) = DesklinkFailure.http(status: 409, path: path, body: body)
-            else { return XCTFail("Unrelated conflict must retain its request status") }
-        }
-    }
-
-    func testSignalingErrorsPreserveStageAndDistinguishTemporaryOutage() {
-        let path = "/api/desklink/state"
-        guard case .unavailable = DesklinkFailure.http(status: 503, path: path, body: Data())
-        else { return XCTFail("A temporary outage must be retriable") }
-        XCTAssertEqual(DesklinkFailure.http(status: 429, path: path, body: Data()).errorDescription,
-                       "연결 상태 확인에 실패했습니다. (HTTP 429)")
+    func testWebLoginReturnsOnlyToDeskOriginWithOneTimeCode() {
+        let result = DesklinkPolicy.webLoginReturn(code: code)
+        XCTAssertEqual(result?.absoluteString, "https://desk.junhyuk.site/?code=" + code)
+        XCTAssertNil(DesklinkPolicy.webLoginReturn(code: "invalid&redirect=https://example.test"))
     }
 }

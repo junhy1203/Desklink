@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { cloud, identity, login, onlineApp, service, type Device } from "./cloud";
+import { cloud, identity, iPadApp, login, onlineApp, service, type Device } from "./cloud";
 import { Icon, Logo, ThemeSetting, useTheme } from "./design";
 import "./dashboard.css";
 
@@ -12,6 +12,7 @@ const navigation = [
 ] as const;
 type Page = (typeof navigation)[number][0];
 const nativeAndroid = navigator.userAgent.includes("DesklinkAndroid/");
+const nativeApp = nativeAndroid || iPadApp;
 const downloadRoot = !onlineApp ? "https://word.junhyuk.site/desklink/" :
   location.pathname.startsWith("/desklink/") ? "/desklink/" : "/";
 const windowsDownload = downloadRoot + "Desklink-Windows.zip";
@@ -70,7 +71,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
     };
   }, []);
   useEffect(() => {
-    if (!nativeAndroid) return;
+    if (!nativeApp) return;
     const showError = (event: Event) => {
       setError((event as CustomEvent<string>).detail);
     };
@@ -308,7 +309,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
         {page === "settings" ? <div className="deskCard deskPreferences">
           <ThemeSetting theme={theme} change={setTheme} />
           {preferences}
-          {nativeAndroid && onlineApp && <div className="deskAdvanced">
+          {nativeApp && onlineApp && <div className="deskAdvanced">
             <button className="deskButton" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>고급 연결</button>
             {advanced && <form onSubmit={event => {
               event.preventDefault();

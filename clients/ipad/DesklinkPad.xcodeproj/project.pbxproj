@@ -6,23 +6,14 @@
   objects = {
     A10000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesklinkApp.swift; sourceTree = "<group>"; };
     A10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesklinkPolicy.swift; sourceTree = "<group>"; };
-    A10000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesklinkDirectory.swift; sourceTree = "<group>"; };
     A10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
     A10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
     A10000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Desklink.app; sourceTree = BUILT_PRODUCTS_DIR; };
-    A10000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesklinkHome.swift; sourceTree = "<group>"; };
-    A10000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
-    A10000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesklinkRemoteView.swift; sourceTree = "<group>"; };
     A1000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
     A10000000000000000000011 = {isa = PBXBuildFile; fileRef = A10000000000000000000001; };
     A10000000000000000000012 = {isa = PBXBuildFile; fileRef = A10000000000000000000002; };
-    A10000000000000000000013 = {isa = PBXBuildFile; fileRef = A10000000000000000000003; };
     A10000000000000000000014 = {isa = PBXBuildFile; fileRef = A10000000000000000000004; };
-    A10000000000000000000015 = {isa = PBXBuildFile; fileRef = A10000000000000000000007; };
-    A10000000000000000000016 = {isa = PBXBuildFile; fileRef = A10000000000000000000008; };
-    A10000000000000000000017 = {isa = PBXBuildFile; fileRef = A10000000000000000000009; };
     A10000000000000000000018 = {isa = PBXBuildFile; fileRef = A1000000000000000000000A; };
-    A10000000000000000000019 = {isa = PBXBuildFile; productRef = A10000000000000000000092; };
     A10000000000000000000020 = {
       isa = PBXGroup;
       children = (A10000000000000000000021, A10000000000000000000022);
@@ -30,9 +21,8 @@
     };
     A10000000000000000000021 = {
       isa = PBXGroup;
-      children = (A10000000000000000000001, A10000000000000000000002, A10000000000000000000003,
-                  A10000000000000000000004, A10000000000000000000005, A10000000000000000000007,
-                  A10000000000000000000008, A10000000000000000000009, A1000000000000000000000A);
+      children = (A10000000000000000000001, A10000000000000000000002,
+                  A10000000000000000000004, A10000000000000000000005, A1000000000000000000000A);
       path = DesklinkPad;
       sourceTree = "<group>";
     };
@@ -40,11 +30,9 @@
     A10000000000000000000030 = {
       isa = PBXSourcesBuildPhase;
       buildActionMask = 2147483647;
-      files = (A10000000000000000000011, A10000000000000000000012, A10000000000000000000013,
-               A10000000000000000000015, A10000000000000000000016, A10000000000000000000017);
+      files = (A10000000000000000000011, A10000000000000000000012);
       runOnlyForDeploymentPostprocessing = 0;
     };
-    A10000000000000000000031 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000019); runOnlyForDeploymentPostprocessing = 0; };
     A10000000000000000000032 = {
       isa = PBXResourcesBuildPhase;
       buildActionMask = 2147483647;
@@ -54,11 +42,10 @@
     A10000000000000000000040 = {
       isa = PBXNativeTarget;
       buildConfigurationList = A10000000000000000000061;
-      buildPhases = (A10000000000000000000030, A10000000000000000000031, A10000000000000000000032);
+      buildPhases = (A10000000000000000000030, A10000000000000000000032);
       buildRules = ();
       dependencies = ();
       name = Desklink;
-      packageProductDependencies = (A10000000000000000000092);
       productName = Desklink;
       productReference = A10000000000000000000006;
       productType = "com.apple.product-type.application";
@@ -72,7 +59,6 @@
       hasScannedForEncodings = 0;
       knownRegions = (ko, Base);
       mainGroup = A10000000000000000000020;
-      packageReferences = (A10000000000000000000091);
       productRefGroup = A10000000000000000000022;
       projectDirPath = "";
       projectRoot = "";
@@ -116,7 +102,7 @@
       buildSettings = {
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 2;
+        CURRENT_PROJECT_VERSION = 3;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = DesklinkPad/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
@@ -135,7 +121,7 @@
       buildSettings = {
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 2;
+        CURRENT_PROJECT_VERSION = 3;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = DesklinkPad/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
@@ -147,16 +133,6 @@
         TARGETED_DEVICE_FAMILY = "1,2";
       };
       name = Release;
-    };
-    A10000000000000000000091 = {
-      isa = XCRemoteSwiftPackageReference;
-      repositoryURL = "https://github.com/stasel/WebRTC.git";
-      requirement = { kind = revision; revision = 3b7fca3bf68209386d7c9818235bd178281f90af; };
-    };
-    A10000000000000000000092 = {
-      isa = XCSwiftPackageProductDependency;
-      package = A10000000000000000000091;
-      productName = WebRTC;
     };
   };
   rootObject = A10000000000000000000050;

@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Session, type Metrics } from "./session";
 import { scans } from "./keys";
 import "./style.css";
-import { defaults, onlineApp, type Options } from "./cloud";
+import { defaults, iPadApp, onlineApp, type Options } from "./cloud";
 import { QualityPanel } from "./panels";
 import { InputPanel, inputDefaults, type InputOptions } from "./input-settings";
 import "./workspace.css";
@@ -61,7 +61,8 @@ function App() {
     new Map<number, { slot: number; x: number; y: number; pen: boolean }>(),
   );
   const mouseButtons = useRef(0);
-  const nativeMouse = navigator.userAgent.includes("DesklinkAndroid/1.1");
+  const nativeMouse = iPadApp || navigator.userAgent.includes("DesklinkAndroid/1.1");
+  const nativeMouseLocked = useRef(false);
   const pressedKeys = useRef(new Set<string>());
   const lastFrame = useRef(0),
     lastInteraction = useRef(0),
@@ -174,7 +175,7 @@ function App() {
   }, [drawer]);
   useEffect(() => {
     const showing = busy && firstVideo;
-    if (nativeSession.current !== showing && navigator.userAgent.includes("DesklinkAndroid/")) {
+    if (nativeSession.current !== showing && (iPadApp || navigator.userAgent.includes("DesklinkAndroid/"))) {
       nativeSession.current = showing;
       location.assign("desklink-app://session?value=" + (showing ? "open" : "closed"));
     }
@@ -373,6 +374,7 @@ function App() {
     if (drawer || input.mode === "view") return;
     if (input.mode === "pad" && e.pointerType === "mouse") {
       e.preventDefault();
+      if (nativeMouseLocked.current) return;
       const v = e.currentTarget;
       if (action === "down") {
         lastInteraction.current = performance.now();
@@ -528,8 +530,14 @@ function App() {
       mouseButtons.current = buttons;
       if (wheel) session.current?.send(4, 0, input.reverse ? -wheel : wheel);
     };
+    const lockChanged = (event: Event) => {
+      nativeMouseLocked.current = (event as CustomEvent<boolean>).detail === true;
+    };
     window.addEventListener("desklink:mouse", handle);
+    window.addEventListener("desklink:mouse-lock", lockChanged);
     return () => {
+      nativeMouseLocked.current = false;
+      window.removeEventListener("desklink:mouse-lock", lockChanged);
       window.removeEventListener("desklink:mouse", handle);
       location.assign("desklink-app://mouse?value=unlock");
       release();
@@ -616,7 +624,7 @@ function App() {
             onKeyDown={(e) => keyboard(e, true)}
             onKeyUp={(e) => keyboard(e, false)}
             onWheel={(e) => {
-              if (!drawer && input.mode !== "view") {
+              if (!drawer && input.mode !== "view" && !nativeMouseLocked.current) {
                 lastInteraction.current = performance.now();
                 session.current?.send(
                   4,

@@ -38,7 +38,7 @@ case "$mode" in
     [[ "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:1' "$app/Info.plist")" == 2 ]]
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")" == iPhoneOS ]]
     [[ ! -e "$app/embedded.mobileprovision" ]]
-    binaries=("$app/Desklink" "$app/Frameworks/WebRTC.framework/WebRTC")
+    binaries=("$app/Desklink")
     for binary in "${binaries[@]}"; do
       [[ "$(xcrun lipo -archs "$binary")" == arm64 ]]
       xcrun vtool -show-build "$binary" | grep -Ei '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$'
