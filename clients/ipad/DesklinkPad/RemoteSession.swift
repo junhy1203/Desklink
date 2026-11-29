@@ -37,9 +37,13 @@ private struct SignalCandidate: Codable, Hashable {
     }
 }
 
-private struct SignalState: Decodable {
+private struct CloudSignalState: Decodable {
     let answer: SignalDescription?
     let candidates: [SignalCandidate]?
+}
+
+private struct DirectSignalState: Decodable {
+    let answer: SignalDescription?
     let pending: String?
     let error: String?
 }
@@ -222,7 +226,7 @@ final class RemoteSession: NSObject, ObservableObject {
             try Task.checkCancellation()
             if !answered && Date() > deadline { throw DesklinkFailure.timeout }
             let batch = candidates.dropFirst(start).map(\.payload)
-            let signal: SignalState
+            let signal: CloudSignalState
             do {
                 signal = try await directory.call("state", ["session": offer.session, "candidates": batch])
                 lastSuccess = Date()
@@ -280,7 +284,7 @@ final class RemoteSession: NSObject, ObservableObject {
             let message = try await socket.receive()
             guard generation == expected else { throw CancellationError() }
             guard case .string(let text) = message else { throw DesklinkFailure.response }
-            let signal = try JSONDecoder().decode(SignalState.self, from: Data(text.utf8))
+            let signal = try JSONDecoder().decode(DirectSignalState.self, from: Data(text.utf8))
             if signal.error != nil { throw DesklinkFailure.rejected }
             if let pending = signal.pending { status = "호스트 승인 대기 · " + String(pending.prefix(16)) }
             if let answer = signal.answer, !answered {
