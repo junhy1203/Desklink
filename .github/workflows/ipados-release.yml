@@ -65,7 +65,7 @@ jobs:
         env:
           IPA_ARTIFACT_RECIPIENT_CERT: ${{ secrets.IPA_ARTIFACT_RECIPIENT_CERT }}
         run: |
-          : "${IPA_ARTIFACT_RECIPIENT_CERT:?Set the IPA recipient's public certificate in the signing environment.}"
+          : "${IPA_ARTIFACT_RECIPIENT_CERT:?Set the public certificate for the IPA recipient in the signing environment.}"
           umask 077
           scratch="$(mktemp -d)"
           trap 'rm -f -- "$scratch"/{recipient.pem,Desklink-iPadOS.zip}; rmdir "$scratch"' EXIT
