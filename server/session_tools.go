@@ -126,7 +126,7 @@ func clipboardText(parent context.Context, req toolRequest) (string, error) {
 	return string(utf16.Decode(chars)), nil
 }
 
-func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sessionDisplays, access sessionAccess) <-chan struct{} {
+func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sessionDisplays, access sessionAccess, viewOnly bool) <-chan struct{} {
 	ctx, stop := context.WithCancel(parent)
 	closed := make(chan struct{})
 	dc.OnClose(stop)
@@ -142,6 +142,9 @@ func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sess
 			return
 		}
 		if !m.IsString && len(m.Data) == 12 {
+			if viewOnly {
+				return
+			}
 			select {
 			case <-pads:
 			default:
@@ -197,7 +200,8 @@ func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sess
 				}
 				var result string
 				var err error
-				if !toolAllowed(access, req.Action) {
+				if !toolAllowed(access, req.Action) ||
+					(viewOnly && req.Action != "permissions" && req.Action != "outputs" && req.Action != "select-output") {
 					reply(req.ID, req.Action, false, "호스트가 이 기능을 허용하지 않았습니다.", errors.New("access denied"))
 					continue
 				}

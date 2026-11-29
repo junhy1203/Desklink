@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -248,14 +247,23 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		cancel()
 	}()
 	access := requestedAccess(ctx)
+	if req.ViewOnly {
+		access = sessionAccess{}
+	}
 	c := controls{pipe: pipe, ctx: ctx, suspended: true, allowHostChanges: access.HostChanges}
 	var controlMu sync.Mutex
 	var feedback *webrtc.DataChannel
+	displays := &sessionDisplays{controls: &c, changed: make(chan struct{}, 1)}
 	go func() {
 		scan := bufio.NewScanner(inputStatus)
 		for scan.Scan() {
 			state := scan.Text()
-			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" || state == "pen-error" {
+			if state == "display-invalid" && ctx.Err() == nil {
+				log.Print("active monitor disappeared; rediscovering capture and input target")
+				displays.recoverOutput()
+			}
+			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" ||
+				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" {
 				controlMu.Lock()
 				if feedback != nil {
 					_ = feedback.SendText(state)
@@ -264,7 +272,6 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 		}
 	}()
-	displays := &sessionDisplays{controls: &c, changed: make(chan struct{}, 1)}
 	defer func() { c.Lock(); c.closed = true; pipe.Close(); c.Unlock(); <-done }()
 	toolCtx, stopTools := context.WithCancel(ctx)
 	var helperMu sync.Mutex
@@ -288,7 +295,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		if label == "session-tools" {
 			helperMu.Lock()
 			if toolCtx.Err() == nil && toolsDone == nil {
-				toolsDone = toolsChannel(toolCtx, dc, displays, access)
+				toolsDone = toolsChannel(toolCtx, dc, displays, access, req.ViewOnly)
 				helperMu.Unlock()
 			} else {
 				helperMu.Unlock()
@@ -320,7 +327,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		}
 		dc.OnClose(cancel)
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
-			if !m.IsString {
+			if !req.ViewOnly && !m.IsString {
 				c.accept(label, m.Data)
 			}
 		})
@@ -371,16 +378,18 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	}
 	return sendVideo(ctx, track, displays, q, updates)
 }
-func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *uint16, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
+func capture(ctx context.Context, track rtpWriter, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	output, revision, err := displays.captureOutput(ctx)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, *ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
+	// The encoder's job owns the complete process tree. Let it handle
+	// cancellation once instead of racing it against Cmd.Cancel.
+	cmd := exec.Command(*ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = log.Writer()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -391,6 +400,7 @@ func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *u
 	job, err := ownEncoder(cmd.Process.Pid)
 	if err != nil {
 		stop()
+		_ = cmd.Process.Kill()
 		cmd.Wait()
 		return err
 	}
@@ -403,7 +413,8 @@ func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *u
 		_ = pipe.Close()
 		close(encoderStopped)
 	}()
-	err = forwardAVC(pipe, track, sequence, started, func() {
+	var sequence uint16
+	err = forwardAVC(pipe, track, &sequence, started, func() {
 		ready <- time.Now()
 		displays.activate(revision, output.handle)
 	})

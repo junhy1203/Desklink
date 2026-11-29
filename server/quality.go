@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"log"
 	"math"
@@ -95,20 +96,84 @@ func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, last Quality, u
 		}
 	})
 }
+
+type videoClock struct {
+	sequence  uint16
+	timestamp uint32
+	started   bool
+}
+
+// Both capture processes can start in parallel. Only the one with its gate
+// open can write to the peer or advance its shared RTP clock.
+type capturePublisher struct {
+	ctx    context.Context
+	out    rtpWriter
+	clock  *videoClock
+	gate   <-chan struct{}
+	staged chan<- struct{}
+	active bool
+	offset uint32
+}
+
+func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
+	if !p.active {
+		close(p.staged)
+		select {
+		case <-p.ctx.Done():
+			return p.ctx.Err()
+		case <-p.gate:
+		}
+		p.active = true
+		if p.clock.started && int32(pkt.Timestamp-p.clock.timestamp) <= 0 {
+			p.offset = p.clock.timestamp + 1 - pkt.Timestamp
+		}
+	}
+	p.clock.sequence++
+	pkt.SequenceNumber = p.clock.sequence
+	pkt.Timestamp += p.offset
+	p.clock.timestamp = pkt.Timestamp
+	p.clock.started = true
+	return p.out.WriteRTP(pkt)
+}
+
+type videoCapture struct {
+	stop   context.CancelFunc
+	done   <-chan error
+	ready  <-chan time.Time
+	staged <-chan struct{}
+	gate   chan struct{}
+}
+
+func (p *videoCapture) close() {
+	p.stop()
+	<-p.done
+}
+
 func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality) error {
-	var seq uint16
+	clock := new(videoClock)
 	start := time.Now()
-	failures := 0
-	for {
+	begin := func(q Quality, standby bool) *videoCapture {
 		child, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		// capture emits one readiness signal after forwarding its first access unit.
 		ready := make(chan time.Time, 1)
-		go func(current Quality) { done <- capture(child, track, &seq, start, displays, current, ready) }(q)
+		staged := make(chan struct{})
+		gate := make(chan struct{})
+		if !standby {
+			close(gate)
+		}
+		writer := &capturePublisher{ctx: child, out: track, clock: clock, gate: gate, staged: staged}
+		go func() { done <- capture(child, writer, start, displays, q, ready) }()
+		return &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate}
+	}
+	failures := 0
+	var current *videoCapture
+	for {
+		if current == nil {
+			current = begin(q, false)
+		}
 		select {
 		case <-ctx.Done():
-			stop()
-			<-done
+			current.close()
 			return ctx.Err()
 		case next := <-updates:
 			if next == q {
@@ -116,21 +181,46 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			} else {
 				log.Printf("receiver changed video settings: %dx%d, %d FPS, %d Mbps, P%d", next.Width, next.Height, next.FPS, next.Mbps, next.Preset)
 			}
-			stop()
-			<-done
+			current.close()
 			q = next
 			failures = 0
 		case <-displays.changed:
-			stop()
-			<-done
 			failures = 0
-		case err := <-done:
-			stop()
+			next := begin(q, true)
+			timer := time.NewTimer(1500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				next.close()
+				current.close()
+				return ctx.Err()
+			case <-next.staged:
+				timer.Stop()
+				current.close()
+				close(next.gate)
+				current = next
+				continue
+			case <-current.done:
+				timer.Stop()
+				current.stop()
+				close(next.gate)
+				current = next
+				continue
+			case <-next.done:
+				timer.Stop()
+				next.stop()
+			case <-timer.C:
+				next.close()
+			}
+			// Some GPUs cannot briefly run an extra encoder.
+			current.close()
+		case err := <-current.done:
+			current.stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			select {
-			case firstFrame := <-ready:
+			case firstFrame := <-current.ready:
 				if time.Since(firstFrame) >= 10*time.Second {
 					failures = 0
 				}
@@ -142,6 +232,7 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 				return fmt.Errorf("capture recovery exhausted")
 			}
 		}
+		current = nil
 		if failures > 0 {
 			select {
 			case <-ctx.Done():

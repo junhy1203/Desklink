@@ -124,12 +124,18 @@ func newProfile(a *admission) (*profile, error) {
 }
 func verifier(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
+type cloudOffer struct {
+	Session    string
+	Offer      *offer
+	ICEServers []webrtc.ICEServer
+}
+
 type reply struct {
-	ID, Email, Session string
-	LongPoll           bool
-	Offer              *offer
-	ICEServers         []webrtc.ICEServer
-	Candidates         []webrtc.ICECandidateInit
+	cloudOffer
+	ID, Email  string
+	LongPoll   bool
+	Sessions   []cloudOffer
+	Candidates []webrtc.ICECandidateInit
 }
 
 var cloudHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, v []*http.Request) error { return http.ErrUseLastResponse }}
@@ -163,12 +169,15 @@ func (p *profile) start(v account) {
 	go p.poll(ctx, v)
 }
 func (p *profile) poll(ctx context.Context, v account) {
-	var session string
-	var end context.CancelFunc
-	var ended <-chan struct{}
+	type watching struct {
+		end      context.CancelFunc
+		done     <-chan struct{}
+		viewOnly bool
+	}
+	active := map[string]watching{}
 	defer func() {
-		if end != nil {
-			end()
+		for _, worker := range active {
+			worker.end()
 		}
 	}()
 	last := time.Now()
@@ -179,7 +188,17 @@ func (p *profile) poll(ctx context.Context, v account) {
 			p.Unlock()
 			return
 		}
-		res, status, err := request(ctx, v.Secret, "poll", map[string]any{"wait": v.ID != "", "session": session})
+		sessions := make([]string, 0, len(active))
+		controller := ""
+		for id, worker := range active {
+			sessions = append(sessions, id)
+			if !worker.viewOnly {
+				controller = id
+			}
+		}
+		res, status, err := request(ctx, v.Secret, "poll", map[string]any{
+			"wait": v.ID != "", "multi": v.ID != "", "session": controller, "sessions": sessions,
+		})
 		p.Lock()
 		if ctx.Err() != nil {
 			p.Unlock()
@@ -219,26 +238,37 @@ func (p *profile) poll(ctx context.Context, v account) {
 			}
 		}
 		p.Unlock()
-		if end != nil && ((err == nil && res.Session != session) || status == 404 || time.Since(last) > 15*time.Second) {
-			end()
-			// The previous stream releases input and admission before a
-			// replacement can claim the same host.
-			select {
-			case <-ctx.Done():
-				return
-			case <-ended:
-			}
-			end = nil
-			ended = nil
-			session = ""
+		entries := res.Sessions
+		if entries == nil && res.Session != "" {
+			entries = []cloudOffer{res.cloudOffer}
 		}
-		if err == nil && res.Offer != nil && res.Session != session {
-			session = res.Session
+		if err == nil || status == 404 || time.Since(last) > 15*time.Second {
+			keep := make(map[string]bool, len(entries))
+			for _, item := range entries {
+				keep[item.Session] = true
+			}
+			for id, worker := range active {
+				if keep[id] {
+					continue
+				}
+				worker.end()
+				// Release the old controller's input before claiming a replacement.
+				select {
+				case <-ctx.Done():
+					return
+				case <-worker.done:
+				}
+				delete(active, id)
+			}
+		}
+		for _, item := range entries {
+			if err != nil || item.Offer == nil || active[item.Session].end != nil {
+				continue
+			}
 			child, finish := context.WithCancel(ctx)
 			done := make(chan struct{})
-			end = finish
-			ended = done
-			res.Offer.iceServers = res.ICEServers
+			active[item.Session] = watching{finish, done, item.Offer.ViewOnly}
+			item.Offer.iceServers = item.ICEServers
 			go func(ac account, sid string, req offer) {
 				p.accept(child, ac, sid, req)
 				finish()
@@ -248,7 +278,7 @@ func (p *profile) poll(ctx context.Context, v account) {
 				cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
 				request(cleanup, ac.Secret, "end", map[string]string{"session": sid})
-			}(v, session, *res.Offer)
+			}(v, item.Session, *item.Offer)
 		}
 		delay := 2500 * time.Millisecond
 		if err == nil && res.LongPoll {
@@ -274,6 +304,17 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 	}
 	p.a.Lock()
 	p.Unlock()
+	if req.ViewOnly {
+		if p.a.paused || !p.a.approved || p.a.accountID != v.ID || p.a.spectators >= 2 || ctx.Err() != nil {
+			p.a.Unlock()
+			return
+		}
+		p.a.spectators++
+		p.a.Unlock()
+		defer func() { p.a.Lock(); p.a.spectators--; p.a.Unlock() }()
+		p.runStream(ctx, cancel, v, sid, req)
+		return
+	}
 	if p.a.paused || p.a.active || ctx.Err() != nil {
 		p.a.Unlock()
 		return
@@ -281,6 +322,7 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 	p.a.id = secret(6)
 	p.a.active = true
 	p.a.viewer = v.Email
+	p.a.accountID = v.ID
 	p.a.stop = cancel
 	d := make(chan bool, 1)
 	if !direct {
@@ -300,6 +342,13 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 			}
 		}
 	}
+	p.a.Lock()
+	p.a.approved = ctx.Err() == nil
+	p.a.Unlock()
+	p.runStream(ctx, cancel, v, sid, req)
+}
+
+func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v account, sid string, req offer) {
 	p.Lock()
 	ctx = context.WithValue(ctx, qualityLimitKey{}, p.preferences.Quality)
 	ctx = context.WithValue(ctx, sessionAccessKey{}, p.preferences.Access)
@@ -307,8 +356,8 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 	if ctx.Err() != nil {
 		return
 	}
-	log.Print("원격 연결 승인")
-	defer log.Print("원격 연결 종료")
+	log.Printf("원격 연결 승인 (보기 전용: %t)", req.ViewOnly)
+	defer log.Printf("원격 연결 종료 (보기 전용: %t)", req.ViewOnly)
 	ice := &cloudICE{servers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}}
 	if req.Trickle {
 		if len(req.iceServers) != 0 {

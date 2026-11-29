@@ -51,14 +51,17 @@ func secret(n int) string {
 
 type admission struct {
 	sync.Mutex
-	code, id string
-	viewer   string
-	expires  time.Time
-	decision chan bool
-	active   bool
-	paused   bool
-	stop     context.CancelFunc
-	opening  chan struct{}
+	code, id   string
+	viewer     string
+	accountID  string
+	approved   bool
+	spectators int
+	expires    time.Time
+	decision   chan bool
+	active     bool
+	paused     bool
+	stop       context.CancelFunc
+	opening    chan struct{}
 }
 
 func (a *admission) pair() {
@@ -93,6 +96,8 @@ func (a *admission) clear() {
 	a.stop = nil
 	a.id = ""
 	a.viewer = ""
+	a.accountID = ""
+	a.approved = false
 	a.decision = nil
 }
 func (a *admission) command(s string) {
@@ -118,6 +123,7 @@ type offer struct {
 	Code       string
 	SDP        webrtc.SessionDescription
 	Trickle    bool
+	ViewOnly   bool
 	iceServers []webrtc.ICEServer
 }
 
@@ -161,6 +167,7 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil || req.Version != 1 || req.SDP.Type != webrtc.SDPTypeOffer {
 		return
 	}
+	req.ViewOnly = false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	id, decision, ok := a.claim(req.Code, cancel)

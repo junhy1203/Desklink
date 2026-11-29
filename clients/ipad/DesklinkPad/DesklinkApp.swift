@@ -219,7 +219,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         }
         if !(await store.allCookies()).contains(where: isDeskCookie),
            let cookie = HTTPCookie.cookies(withResponseHeaderFields:
-                ["Set-Cookie": "\(name)=\(token); Path=/; Secure; HttpOnly; SameSite=Strict"], for: DesklinkPolicy.home).first {
+                ["Set-Cookie": "\(name)=\(token); Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800"],
+                for: DesklinkPolicy.home).first {
             await store.setCookie(cookie)
         }
         if (await store.allCookies()).contains(where: isDeskCookie) { SecItemDelete(key as CFDictionary) }
@@ -279,7 +280,10 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         if actualLock != locked {
             actualLock = locked
             dispatch("desklink:mouse-lock", locked)
-            if !locked { dispatch("desklink:mouse", NSNull()) }
+            if !locked {
+                if wantsLock { wantsLock = false; setNeedsUpdateOfPrefersPointerLocked() }
+                dispatch("desklink:mouse", NSNull())
+            }
         }
         let device = locked ? GCMouse.current : nil
         let next = device?.mouseInput

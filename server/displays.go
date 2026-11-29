@@ -94,11 +94,25 @@ func (s *sessionDisplays) request(id string) <-chan string {
 	return s.activated
 }
 
+func (s *sessionDisplays) recoverOutput() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled != nil {
+		return
+	}
+	s.controls.suspend(true)
+	s.revision++
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
 func (s *sessionDisplays) snapshot(outputs []monitorOutput, capacity int) (string, error) {
 	s.mu.Lock()
 	id := pickOutput(outputs, s.selected).ID
 	s.mu.Unlock()
-	b, err := json.Marshal(map[string]any{"outputs": outputs, "selected": id, "driver": capacity>0,"capacity":min(capacity,8)})
+	b, err := json.Marshal(map[string]any{"outputs": outputs, "selected": id, "driver": capacity > 0, "capacity": min(capacity, 8)})
 	return string(b), err
 }
 
@@ -108,7 +122,7 @@ func (s *sessionDisplays) tool(ctx context.Context, req toolRequest) (string, er
 		return "", errors.New("Windows 출력 목록을 읽을 수 없습니다.")
 	}
 	probe, _ := displayCommand(ctx, "--vdd-status")
-	capacity,_:=strconv.Atoi(strings.TrimSpace(string(probe)))
+	capacity, _ := strconv.Atoi(strings.TrimSpace(string(probe)))
 	switch req.Action {
 	case "select-output":
 		o := pickOutput(outputs, req.Text)
@@ -130,18 +144,34 @@ func (s *sessionDisplays) tool(ctx context.Context, req toolRequest) (string, er
 		if err != nil || n < 1 || n > 8 {
 			return "", errors.New("가상 화면 수는 1~8개입니다.")
 		}
-		if n>capacity {
+		if n > capacity {
 			return "", errors.New("호스트의 가상 출력 준비 수를 확인하세요.")
 		}
+		count := 0
+		for _, output := range outputs {
+			if output.Virtual {
+				count++
+			}
+		}
+		if count == n {
+			return s.snapshot(outputs, capacity)
+		}
 		s.mu.Lock()
+		before := pickOutput(outputs, s.selected)
 		s.settled = make(chan struct{})
 		s.revision++
 		s.controls.suspend(true)
 		s.mu.Unlock()
+		stable := false
 		defer func() {
 			s.mu.Lock()
 			close(s.settled)
 			s.settled = nil
+			if stable {
+				s.controls.activateDisplay(before.handle)
+				s.mu.Unlock()
+				return
+			}
 			s.revision++
 			select {
 			case s.changed <- struct{}{}:
@@ -155,6 +185,7 @@ func (s *sessionDisplays) tool(ctx context.Context, req toolRequest) (string, er
 		// Wait for Windows to publish active monitors on the new desktop layout.
 		deadline := time.Now().Add(14 * time.Second)
 		original := outputs
+		fastPollUntil := time.Now().Add(2 * time.Second)
 		for {
 			outputs, err = listOutputs(ctx)
 			count := 0
@@ -180,15 +211,21 @@ func (s *sessionDisplays) tool(ctx context.Context, req toolRequest) (string, er
 				if err != nil {
 					return "", err
 				}
+				after := pickOutput(outputs, before.ID)
+				stable = before == after
 				break
 			}
 			if time.Now().After(deadline) {
 				return "", errors.New("드라이버에 요청을 전달했습니다. Windows 디스플레이 설정에서 가상 화면의 확장 상태를 확인하고 목록을 새로고침하세요.")
 			}
+			delay := 300 * time.Millisecond
+			if time.Now().Before(fastPollUntil) {
+				delay = 100 * time.Millisecond
+			}
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(delay):
 			}
 		}
 	}

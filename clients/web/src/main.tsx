@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Session, type Metrics } from "./session";
+import { Session, type ConnectionChoice, type Metrics } from "./session";
 import { scans } from "./keys";
 import "./style.css";
 import { defaults, iPadApp, onlineApp, type Options } from "./cloud";
@@ -22,7 +22,7 @@ import { Manager } from "./host-dashboard";
 function App() {
   const [toolPage, setToolPage] = useState<"control" | "display" | "host" | "network">("control");
   const closeMenu = useRef<HTMLButtonElement>(null);
-  const [input, setInput] = useState<InputOptions>(() => {
+  const [savedInput, setInput] = useState<InputOptions>(() => {
     try {
       return {
         ...inputDefaults,
@@ -32,6 +32,8 @@ function App() {
       return inputDefaults;
     }
   });
+  const [viewOnly, setViewOnly] = useState(false);
+  const input = viewOnly ? { ...savedInput, mode: "view" as const } : savedInput;
   const [peer, setPeer] = useState(""),
     [drawer, setDrawer] = useState(false),
     [visualState, setVisualState] = useState("영상 대기");
@@ -81,6 +83,13 @@ function App() {
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("연결 대기"),
     [metrics, setMetrics] = useState<Metrics>({});
+  const [conflict, setConflict] = useState<{ canView: boolean }>();
+  const chooseConnection = useRef<(choice: ConnectionChoice) => void>(null);
+  function resolveConflict(choice: ConnectionChoice) {
+    chooseConnection.current?.(choice);
+    chooseConnection.current = null;
+    setConflict(undefined);
+  }
   const video = useRef<HTMLVideoElement>(null),
     stage = useRef<HTMLElement>(null),
     session = useRef<Session | null>(null);
@@ -94,6 +103,7 @@ function App() {
     session.current?.send(5);
   };
   function changeInput(value: InputOptions) {
+    if (viewOnly) return;
     release();
     if(value.mode==="direct" && document.pointerLockElement)document.exitPointerLock();
     if (value.mode === "view") {
@@ -285,6 +295,7 @@ function App() {
     setMessage("연결 준비 중");
     setMetrics({});
     setBusy(true);
+    setViewOnly(false);
     setToolPage("control");
     setDrawer(false);
     setAudible(false);
@@ -315,6 +326,7 @@ function App() {
         video.current,
         setMessage,
         (m) => {
+          resolveConflict("cancel");
           contacts.current.clear();
           pad.current.points.clear();
           pad.current.lastTap = 0;
@@ -340,7 +352,10 @@ function App() {
       );
       session.current = candidate;
       setCode("");
-      await candidate.start(target, options);
+      await candidate.start(target, options, ({ canView }) => new Promise(resolve => {
+        chooseConnection.current = resolve;
+        setConflict({ canView });
+      }), () => setViewOnly(true));
     } catch (err) {
       if (session.current !== candidate) return;
       const m = err instanceof Error ? err.message : "연결 실패";
@@ -545,6 +560,11 @@ function App() {
   }, [nativeMouse, busy, drawer, input.mode, rotated, input.reverse]);
   function keyboard(e: React.KeyboardEvent, down: boolean) {
     if (drawer || input.mode === "view" || !input.keyboard) return;
+    if (iPadApp && nativeMouseLocked.current && e.code === "Escape") {
+      e.preventDefault();
+      if (down) location.assign("desklink-app://mouse?value=unlock");
+      return;
+    }
     if (
       input.layout === "local" &&
       !e.ctrlKey &&
@@ -643,7 +663,16 @@ function App() {
               onContextMenu={event => event.preventDefault()}
             />
           )}
-          {(message !== "연결됨" || !firstVideo) && !drawer && busy && (
+          {conflict && busy && (
+            <div className="connectStatus" role="dialog" aria-label="기존 연결">
+              <b>{peer}</b>
+              <span>다른 기기가 이 PC에 연결 중입니다.</span>
+              {conflict.canView && <button onClick={() => resolveConflict("view")}>함께 보기</button>}
+              <button onClick={() => resolveConflict("replace")}>기존 연결 종료 후 연결</button>
+              <button onClick={() => resolveConflict("cancel")}>취소</button>
+            </div>
+          )}
+          {!conflict && (message !== "연결됨" || !firstVideo) && !drawer && busy && (
             <div className="connectStatus">
               <b>{peer}</b>
               <span>{message === "연결됨" ? "영상 수신 대기" : message}</span>
@@ -677,7 +706,7 @@ function App() {
             <div className="drawerTitle">
               <div>
                 <h2>{peer}</h2>
-                <span className="streamState">{message === "연결됨" ? "연결됨" : message}</span>
+                <span className="streamState">{message === "연결됨" && viewOnly ? "보기 전용" : message}</span>
               </div>
               <button className="deskIcon" ref={closeMenu} aria-label="닫기" onClick={dismissMenu}><Icon name="close" size={18} /></button>
             </div>

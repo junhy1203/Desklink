@@ -1,4 +1,5 @@
 import { cloud, onlineApp, settings, defaults, DeviceBusy, SignalingUnavailable, type Options } from "./cloud";
+export type ConnectionChoice = "view" | "replace" | "cancel";
 export type Metrics = {
   fps?: number;
   receivedFPS?: number;
@@ -23,6 +24,7 @@ export class Session {
   );
   private tuning = this.pc.createDataChannel("quality", { ordered: true });
   private remote = "";
+  private viewOnly = false;
   private options = defaults;
   private lastQuality = "";
   private target = defaults.mbps;
@@ -138,7 +140,8 @@ export class Session {
       if (latest) this.send(1, latest.x, latest.y);
     };
   }
-  async start(code: string, options: Options = defaults) {
+  async start(code: string, options: Options, chooseConflict: (busy: DeviceBusy) => Promise<ConnectionChoice>,
+              onViewOnly: () => void) {
     this.options = options;
     this.target = options.mbps;
     this.lastAdapt = performance.now();
@@ -221,7 +224,10 @@ export class Session {
       this.touchAckTimer=window.setTimeout(()=>this.touchStatus("터치 확인을 지원하지 않는 호스트입니다. 최신 Windows 호스트를 실행하세요."),3500);
     };
     this.control.onmessage=({data})=>{
-      if(data==="pen-injected" || data==="pen-error"){
+      if(data==="display-ready" || data==="display-invalid" || data==="mouse-error"){
+        this.touchStatus(data==="display-ready" ? "Windows 입력 대상 확인됨" :
+          data==="display-invalid" ? "Windows 화면이 바뀌어 입력 대상을 다시 찾는 중입니다." : "Windows가 마우스 입력을 거부했습니다.");
+      } else if(data==="pen-injected" || data==="pen-error"){
         clearTimeout(this.touchAckTimer);
         this.touchStatus(data==="pen-injected"?"Windows 네이티브 펜 수신 확인":"Windows가 펜 입력을 거부했습니다.");
       } else if(data==="touch-ready" || data==="touch-injected" || data==="touch-error"){
@@ -284,9 +290,15 @@ export class Session {
       try {
         this.remote = (await cloud("offer", { device: code, offer })).session;
       } catch (error) {
-        if (this.closed || !(error instanceof DeviceBusy) ||
-            !window.confirm("이 PC의 기존 연결을 종료하고 이 기기에서 연결할까요?")) throw error;
-        this.remote = (await cloud("offer", { device: code, offer, replace: error.replaceSession })).session;
+        if (this.closed || !(error instanceof DeviceBusy)) throw error;
+        const choice = await chooseConflict(error);
+        if (this.closed || choice === "cancel") throw error;
+        const action = choice === "view" ? { mode: "view" } : { replace: error.replaceSession };
+        this.remote = (await cloud("offer", { device: code, offer, ...action })).session;
+        if (choice === "view") {
+          this.viewOnly = true;
+          onViewOnly();
+        }
       }
       if (this.closed) {
         await cloud("close", { session: this.remote });
@@ -365,6 +377,7 @@ export class Session {
     ws.onerror = () => this.close("호스트에 연결할 수 없습니다.");
   }
   send(op: number, x = 0, y = 0, flags = 0) {
+    if (this.viewOnly) return;
     const dc = op === 1 ? this.motion : this.control;
     if (op === 1 || op === 2 || op === 5) this.pendingPointer = undefined;
     if (dc.readyState !== "open") return;

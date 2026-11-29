@@ -71,7 +71,7 @@ try {
         case "ice-config": return ok({iceServers:[]});
         case "offer": {
           if (!b.replace) {
-            return route.fulfill({status:409,json:{error:{code:"already-exists",replaceSession:"active-session"}}});
+            return route.fulfill({status:409,json:{error:{code:"already-exists",replaceSession:"active-session",canView:true}}});
           }
           assert.equal(b.replace,"active-session");
           takeoverRequests++;
@@ -142,12 +142,14 @@ try {
   assert.equal(new URL(page.url()).hash,"#link=pair-fixture&name=Desktop");
   assert.equal(new URL(page.url()).search,"");
   assert.equal(exchanges,1);
-  page.once("dialog", dialog => dialog.dismiss());
   await page.getByRole("button",{name:"연결",exact:true}).click();
+  const conflict = page.getByRole("dialog",{name:"기존 연결"});
+  await conflict.getByRole("button",{name:"함께 보기",exact:true}).waitFor();
+  await conflict.getByRole("button",{name:"취소",exact:true}).click();
   await page.locator(".deskFeedback").getByText("이 PC에서 다른 연결을 사용 중입니다.",{exact:true}).waitFor();
   assert.equal(takeoverRequests,0);
-  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button",{name:"연결",exact:true}).click();
+  await conflict.getByRole("button",{name:"기존 연결 종료 후 연결",exact:true}).click();
   await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
   assert.ok(trickled>0);
   assert.equal(takeoverRequests,1);

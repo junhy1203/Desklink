@@ -24,6 +24,76 @@ struct Event {
   int32_t x, y;
 };
 static_assert(sizeof(Event) == 16);
+
+class MonitorWatch {
+  std::mutex mutex;
+  HMONITOR handle = nullptr;
+  MONITORINFOEXW expected{};
+  bool reported = false;
+  PTP_TIMER timer = nullptr;
+
+  static bool snapshot(HMONITOR value, MONITORINFOEXW &info) {
+    info.cbSize = sizeof(info);
+    return GetMonitorInfoW(value, reinterpret_cast<MONITORINFO *>(&info)) != FALSE;
+  }
+
+  static void CALLBACK check(PTP_CALLBACK_INSTANCE, void *context, PTP_TIMER) {
+    auto &watch = *static_cast<MonitorWatch *>(context);
+    std::lock_guard guard(watch.mutex);
+    MONITORINFOEXW current{};
+    if (watch.handle) watch.matches(current);
+  }
+
+  bool matches(MONITORINFOEXW &current) {
+    if (snapshot(handle, current) && !wcscmp(current.szDevice, expected.szDevice) &&
+        EqualRect(&current.rcMonitor, &expected.rcMonitor)) return true;
+    if (!reported) {
+      puts("display-invalid");
+      fflush(stdout);
+      reported = true;
+    }
+    return false;
+  }
+
+public:
+  MonitorWatch() {
+    timer = CreateThreadpoolTimer(check, this, nullptr);
+    if (timer) {
+      LARGE_INTEGER delay{};
+      delay.QuadPart = -5000000;
+      FILETIME due{delay.LowPart, static_cast<DWORD>(delay.HighPart)};
+      SetThreadpoolTimer(timer, &due, 500, 0);
+    }
+  }
+
+  ~MonitorWatch() {
+    if (timer) {
+      SetThreadpoolTimer(timer, nullptr, 0, 0);
+      WaitForThreadpoolTimerCallbacks(timer, TRUE);
+      CloseThreadpoolTimer(timer);
+    }
+  }
+
+  void select(HMONITOR next) {
+    std::lock_guard guard(mutex);
+    handle = next;
+    expected = {};
+    reported = false;
+    if (snapshot(handle, expected)) {
+      puts("display-ready");
+      fflush(stdout);
+    }
+  }
+
+  bool bounds(RECT &rect) {
+    std::lock_guard guard(mutex);
+    MONITORINFOEXW current{};
+    if (!matches(current)) return false;
+    rect = current.rcMonitor;
+    return true;
+  }
+};
+
 class Pen {
   HMODULE user32 = GetModuleHandleW(L"user32.dll");
   decltype(&CreateSyntheticPointerDevice) createDevice =
@@ -279,6 +349,14 @@ int main(int argc, char **argv) {
   };
   Event e{};
   uint32_t position = 0;
+  MonitorWatch monitorWatch;
+  monitorWatch.select(monitor);
+  bool mouseFailed = false;
+  const auto reportMouse = [&](bool ok) {
+    if (!ok && !mouseFailed) { puts("mouse-error"); fflush(stdout); }
+    mouseFailed = !ok;
+    return ok;
+  };
   while (fread(&e, 1, sizeof(e), stdin) == sizeof(e)) {
     if (e.version != 1)
       break;
@@ -286,16 +364,14 @@ int main(int argc, char **argv) {
       release();
       const uint64_t handle = uint32_t(e.x) | (uint64_t(uint32_t(e.y)) << 32);
       monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(handle));
+      monitorWatch.select(monitor);
       continue;
     }
     if (e.op == 1 || e.op == 2 || e.op == 8 || e.op == 13) {
-      MONITORINFO info{};
-      info.cbSize = sizeof(info);
-      if (!GetMonitorInfoW(monitor, &info)) {
+      if (!monitorWatch.bounds(r)) {
         release();
         continue;
       }
-      r = info.rcMonitor;
       left = GetSystemMetrics(SM_XVIRTUALSCREEN);
       top = GetSystemMetrics(SM_YVIRTUALSCREEN);
       width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -309,10 +385,10 @@ int main(int argc, char **argv) {
         double pixel = lo + std::clamp(n, 0, 65535) * (len - 1) / 65535.0;
         return static_cast<LONG>((pixel - origin) * 65535 / (total - 1) + 0.5);
       };
-      if (!mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE |
+      if (!reportMouse(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE |
                      MOUSEEVENTF_VIRTUALDESK,
                  axis(e.x, r.left, r.right - r.left, left, width),
-                 axis(e.y, r.top, r.bottom - r.top, top, height)))
+                 axis(e.y, r.top, r.bottom - r.top, top, height))))
         continue;
     }
     if (e.op == 10) {
@@ -355,13 +431,13 @@ int main(int argc, char **argv) {
       in.ki.dwFlags |= KEYEVENTF_KEYUP;
       emit(in);
     } else if (e.op == 6) {
-      mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE, std::clamp(e.x, -2048, 2048),
-            std::clamp(e.y, -2048, 2048));
+      reportMouse(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE, std::clamp(e.x, -2048, 2048),
+                       std::clamp(e.y, -2048, 2048)));
     } else if (e.op == 2 || e.op == 7) {
       unsigned b = e.flags >> 1;
       bool pressed = e.flags & 1;
       if (b < 3 && buttons[b] != pressed) {
-        if (mouse(pressed ? down[b] : up[b])) buttons[b] = pressed;
+        if (reportMouse(mouse(pressed ? down[b] : up[b]))) buttons[b] = pressed;
         else release();
       }
     } else if (e.op == 3 && e.x > 0 && e.x < 512) {
