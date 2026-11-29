@@ -1,0 +1,51 @@
+name: iPadOS CI
+
+on:
+  push:
+    branches: [main, 'codex/ipados-native']
+    paths:
+      - 'clients/ipad/**'
+      - '.github/workflows/ipados-ci.yml'
+  pull_request:
+    paths:
+      - 'clients/ipad/**'
+      - '.github/workflows/ipados-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Identify Xcode and simulator SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          bash -n clients/ipad/build.sh
+      - name: Build iPad simulator application
+        run: |
+          set -o pipefail
+          mkdir -p build/ipad
+          bash clients/ipad/build.sh simulator 2>&1 | tee build/ipad/simulator.log
+      - name: Preserve build result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desklink-ipad-simulator
+          path: |
+            build/ipad/simulator.log
+            build/ipad/derived/Build/Products/Debug-iphonesimulator/Desklink.app
+          retention-days: 7
+          if-no-files-found: warn
