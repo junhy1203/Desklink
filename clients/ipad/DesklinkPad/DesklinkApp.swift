@@ -1,30 +1,24 @@
-import UIKit
+import SwiftUI
 
 @main
-final class DesklinkApp: UIResponder, UIApplicationDelegate {
-    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
-                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        let configuration = UISceneConfiguration(name: "Desklink", sessionRole: session.role)
-        configuration.delegateClass = DesklinkScene.self
-        return configuration
+struct DesklinkApp: App {
+    @StateObject private var directory = DesklinkDirectory()
+    @AppStorage("desklink.theme") private var theme = "dark"
+    @State private var target: RemoteTarget?
+
+    var body: some Scene {
+        WindowGroup {
+            DesklinkHome(directory: directory, theme: $theme, target: $target)
+                .preferredColorScheme(theme == "system" ? nil : theme == "light" ? .light : .dark)
+                .fullScreenCover(item: $target) { target in
+                    DesklinkRemoteView(target: target, directory: directory)
+                }
+                .task {
+                    while !Task.isCancelled {
+                        await directory.refresh()
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    }
+                }
+        }
     }
-}
-
-final class DesklinkScene: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
-    private var viewer: DesklinkViewer?
-
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        guard let windowScene = scene as? UIWindowScene else { return }
-        let window = UIWindow(windowScene: windowScene)
-        let viewer = DesklinkViewer()
-        window.rootViewController = viewer
-        self.viewer = viewer
-        self.window = window
-        window.makeKeyAndVisible()
-    }
-
-    func sceneWillResignActive(_ scene: UIScene) { viewer?.foreground(false) }
-    func sceneDidBecomeActive(_ scene: UIScene) { viewer?.foreground(true) }
-    func sceneDidDisconnect(_ scene: UIScene) { viewer?.tearDown() }
 }
