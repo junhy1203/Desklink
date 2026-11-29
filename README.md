@@ -6,7 +6,7 @@ Windows 호스트에서 **DesklinkHost.exe → Google 계정 추가 → 이 PC �
 
 Desklink는 Windows PC의 화면을 웹과 Android에서 보고 조작하는 단일 세션 원격 데스크톱이다. Windows 호스트는 자체 창에서 대시보드를 표시하며 앱 내부 렌더링에 WebView2 Runtime을 사용한다. [리뉴얼 빌드 및 검증 기록](docs/renewal-validation.md)에서 로컬 산출물, 스크린샷, 지원 범위를 확인할 수 있다.
 
-iPad 전용 SwiftUI 클라이언트의 빌드, 서명 및 기기 설치 절차는 [iPadOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다. [보안 점검](docs/SECURITY.md)에 플랫폼별 수정과 검증 범위를 기록했다.
+iPhone과 iPad용 SwiftUI 클라이언트의 빌드, 서명 및 기기 설치 절차는 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다. [보안 점검](docs/SECURITY.md)에 플랫폼별 수정과 검증 범위를 기록했다.
 
 ## 이 PC에서 시작
 

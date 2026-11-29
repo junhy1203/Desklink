@@ -26,4 +26,4 @@ openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 \
 
 Ad Hoc 내보내기는 `release-testing`을 선택한다. App Store Connect 앱 레코드가 준비된 경우 `app-store-connect`를 선택한다. 내부 TestFlight 업로드를 실행하려면 `upload_testflight`를 명시적으로 선택한다. 업로드 후 App Store Connect에서 처리 상태를 확인하고 내부 그룹에 빌드를 지정한다. [Apple의 빌드 업로드 문서](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 
-성공한 서명 작업은 `Desklink-iPadOS.ipa`와 SHA-256 파일을 CMS 암호화 ZIP에 담는다. 검증 스크립트는 arm64, iPad 전용 식별, Apple 서명, Team ID와 앱 식별자, 프로파일 만료를 확인한다. 아티팩트 복호화 방법은 [설치 안내](IPADOS_INSTALL.md)에 있다.
+성공한 서명 작업은 `Desklink-iPadOS.ipa`와 SHA-256 파일을 CMS 암호화 ZIP에 담는다. 검증 스크립트는 arm64, iPhone·iPad 지원, Apple 서명, Team ID와 앱 식별자, 프로파일 만료를 확인한다. 아티팩트 복호화 방법은 [설치 안내](IPADOS_INSTALL.md)에 있다.
