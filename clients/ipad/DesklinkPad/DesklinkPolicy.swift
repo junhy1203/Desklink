@@ -67,7 +67,7 @@ enum DesklinkPolicy {
         return components.url
     }
 
-    static func exchangeURL(from url: URL, expectedState: String) -> URL? {
+    static func exchangeCode(from url: URL, expectedState: String) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == callbackScheme, components.host == "callback",
               components.user == nil, components.password == nil, components.port == nil,
@@ -76,9 +76,7 @@ enum DesklinkPolicy {
               let values = query(items, allowed: ["code", "state"]),
               let code = values["code"], token(code), token(expectedState),
               values["state"] == expectedState else { return nil }
-        var exchange = URLComponents(url: home, resolvingAgainstBaseURL: false)!
-        exchange.queryItems = [URLQueryItem(name: "code", value: code)]
-        return exchange.url
+        return code
     }
 
     private static func query(_ items: [URLQueryItem], allowed: Set<String>) -> [String: String]? {
@@ -91,14 +89,4 @@ enum DesklinkPolicy {
         return values
     }
 
-    static func allowsExternalLink(_ url: URL) -> Bool {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let origin = DesklinkOrigin(components), origin.port == 443,
-              components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil else { return false }
-        return (origin.host == "myaccount.google.com" && components.path == "/") ||
-            (origin == homeOrigin && components.path == "/") ||
-            (origin == homeOrigin && ["/Desklink-Windows.zip", "/desklink-downloads/Desklink.apk"].contains(components.path)) ||
-            (origin == portalOrigin && ["/desklink/", "/desklink/Desklink-Windows.zip"].contains(components.path))
-    }
 }
