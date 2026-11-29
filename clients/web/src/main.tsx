@@ -1040,10 +1040,10 @@ function App() {
                 <span>RTT {value(metrics.rtt)} ms</span>
               </div>
               <p>
-                  수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
-                </p>
-                <p>
-                  최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
+                수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
+              </p>
+              <p>
+                최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
               </p>
               <p>
                 지터 {value(metrics.jitter, 1)} ms · 누적 패킷 손실률{" "}

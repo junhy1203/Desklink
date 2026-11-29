@@ -199,6 +199,13 @@ export class Session {
           });
         return;
       }
+      if ("jitterBufferTarget" in e.receiver) {
+        try {
+          e.receiver.jitterBufferTarget = 0;
+        } catch {
+          /* Receiver uses its own target. */
+        }
+      }
       this.video.srcObject = new MediaStream([e.track]);
       this.video.play().catch(() => this.close("영상 재생에 실패했습니다."));
     };
@@ -416,8 +423,8 @@ export class Session {
             m.recentBuffer = Math.max(0, 1000 * (r.jitterBufferDelay - this.prev.bufferDelay) / emitted);
           if (delivered + dropped > 0) m.recentLoss = 100 * dropped / (delivered + dropped);
           const now = performance.now();
-          // An idle desktop can send no frames for a long time. Refresh only
-          // when video bytes keep arriving but the decoder makes no progress.
+          // An idle desktop can send no frames for a long time. Treat a trickle
+          // of decoded frames as a stall only during substantial video traffic.
           const stuck = r.framesDecoded === this.prev.frames ||
             (this.options.fps >= 10 && m.fps <= 2 && m.mbps >= 8);
           if (!document.hidden && r.bytesReceived > this.prev.bytes &&
