@@ -101,11 +101,13 @@ final class RemoteSession: NSObject, ObservableObject {
     private var work: Task<Void, Never>?
     private var stats: Task<Void, Never>?
     private var recovery: Task<Void, Never>?
+    private var firstFrameDeadline: Task<Void, Never>?
     private var cloudSession: String?
     private var candidates: [SignalCandidate] = []
     private var received = Set<SignalCandidate>()
     private var generation = 0
     private var sequence: UInt32 = 0
+    private var pendingPointer: (x: Int32, y: Int32)?
     private var toolID = 0
     private var receivedVideo = false
     private var targetFPS = 60
@@ -154,11 +156,13 @@ final class RemoteSession: NSObject, ObservableObject {
         let receive = RTCRtpTransceiverInit()
         receive.direction = .recvOnly
         guard let video = pc.addTransceiver(of: .video, init: receive) else { throw DesklinkFailure.response }
-        let h264 = factory.rtpReceiverCapabilities(forKind: "video").codecs.filter {
-            $0.name.caseInsensitiveCompare("H264") == .orderedSame && $0.parameters["packetization-mode"] == "1"
+        let capabilities = factory.rtpReceiverCapabilities(forKind: "video").codecs
+        let h264 = capabilities.filter {
+            $0.name.uppercased() == "H264" && $0.parameters["packetization-mode"] == "1"
         }
         guard !h264.isEmpty else { throw DesklinkFailure.response }
-        video.setCodecPreferences(h264)
+        let recoveryCodecs = capabilities.filter { ["RTX", "RED", "ULPFEC"].contains($0.name.uppercased()) }
+        video.setCodecPreferences(h264 + recoveryCodecs)
         _ = pc.addTransceiver(of: .audio, init: receive)
         control = channel(pc, name: "control")
         motion = channel(pc, name: "motion", reliable: false)
@@ -248,7 +252,7 @@ final class RemoteSession: NSObject, ObservableObject {
                     }
                 }
             }
-            try await Task.sleep(nanoseconds: answered ? 2000_000_000 : 550_000_000)
+            try await Task.sleep(nanoseconds: receivedVideo ? 2_000_000_000 : 550_000_000)
         }
     }
 
@@ -296,12 +300,16 @@ final class RemoteSession: NSObject, ObservableObject {
 
     private func apply(_ description: SignalDescription, pc: RTCPeerConnection) async throws {
         guard description.type == "answer", description.sdp.utf8.count <= 128 * 1024 else { throw DesklinkFailure.response }
-        status = "영상 수신 대기"
+        status = "영상 연결 중"
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: description.sdp)) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
+        guard peer === pc, !Task.isCancelled else { throw CancellationError() }
+        if track == nil { track = pc.transceivers.compactMap { $0.receiver.track as? RTCVideoTrack }.first }
+        startStatistics()
+        waitForFirstFrame()
     }
 
     func stop() {
@@ -310,9 +318,11 @@ final class RemoteSession: NSObject, ObservableObject {
         work?.cancel()
         stats?.cancel()
         recovery?.cancel()
+        firstFrameDeadline?.cancel()
         work = nil
         stats = nil
         recovery = nil
+        firstFrameDeadline = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         socketTransport?.invalidateAndCancel()
@@ -325,6 +335,7 @@ final class RemoteSession: NSObject, ObservableObject {
         peer?.close()
         peer = nil
         control = nil; motion = nil; tools = nil; tuning = nil; sound = nil
+        pendingPointer = nil
         track = nil
         receivedVideo = false
         mediaSize = .zero
@@ -348,10 +359,34 @@ final class RemoteSession: NSObject, ObservableObject {
         guard size.width > 0, size.height > 0 else { return }
         mediaSize = size
         receivedVideo = true
+        firstFrameDeadline?.cancel()
+        firstFrameDeadline = nil
         if let state = peer?.iceConnectionState, state == .connected || state == .completed {
             status = "연결됨"
         }
-        if stats == nil { startStatistics() }
+    }
+
+    private func waitForFirstFrame() {
+        guard !receivedVideo else { return }
+        firstFrameDeadline = Task { [weak self] in
+            do {
+                var refreshed = false
+                for second in 1...20 {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self, !self.receivedVideo else { return }
+                    if second >= 5 && !refreshed && self.sendQuality() {
+                        refreshed = true
+                        self.status = "첫 화면 다시 요청 중"
+                    }
+                }
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let self, !self.receivedVideo else { return }
+                let reason = (self.lastStats?.frames ?? 0) > 0 ? "영상은 수신됐지만 화면에 표시할 수 없습니다." :
+                    (self.lastStats?.bytes ?? 0) > 0 ? "호스트 영상을 디코딩할 수 없습니다." :
+                    "호스트에서 영상이 도착하지 않았습니다."
+                self.fail(reason)
+            } catch { return }
+        }
     }
 
     private func beginRecovery() {
@@ -404,7 +439,12 @@ final class RemoteSession: NSObject, ObservableObject {
 
     func send(_ op: UInt8, x: Int32 = 0, y: Int32 = 0, flags: UInt8 = 0) {
         let channel = op == 1 ? motion : control
+        if op == 1 || op == 2 || op == 5 { pendingPointer = nil }
         guard let channel, channel.readyState == .open, channel.bufferedAmount < 65536 else { return }
+        if op == 1 && channel.bufferedAmount > 64 {
+            pendingPointer = (x, y)
+            return
+        }
         sequence &+= 1
         var packet = Data([1,op,flags,0])
         func append(_ value: UInt32) {
@@ -423,12 +463,16 @@ final class RemoteSession: NSObject, ObservableObject {
     func quality(fps: Int, mbps: Int) {
         targetFPS = fps
         targetMbps = mbps
-        if (fps != sentFPS || mbps != sentMbps), let tuning, tuning.readyState == .open,
-           let data = try? JSONSerialization.data(withJSONObject: quality),
-           tuning.sendData(RTCDataBuffer(data: data, isBinary: false)) {
-            sentFPS = fps
-            sentMbps = mbps
-        }
+        if fps != sentFPS || mbps != sentMbps { _ = sendQuality() }
+    }
+
+    private func sendQuality() -> Bool {
+        guard let tuning, tuning.readyState == .open,
+              let data = try? JSONSerialization.data(withJSONObject: quality),
+              tuning.sendData(RTCDataBuffer(data: data, isBinary: false)) else { return false }
+        sentFPS = targetFPS
+        sentMbps = targetMbps
+        return true
     }
 
     func toggleSound() {
@@ -479,7 +523,7 @@ extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     }
     nonisolated func peerConnection(_ pc: RTCPeerConnection, didAdd receiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
         Task { @MainActor [weak self] in
-            guard let self, self.peer === pc, let video = receiver.track as? RTCVideoTrack else { return }
+            guard let self, self.peer === pc, self.track == nil, let video = receiver.track as? RTCVideoTrack else { return }
             self.track = video
         }
     }
@@ -487,6 +531,14 @@ extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.tuning === dataChannel, dataChannel.readyState == .open else { return }
             self.quality(fps: self.targetFPS, mbps: self.targetMbps)
+        }
+    }
+    nonisolated func dataChannel(_ channel: RTCDataChannel, didChangeBufferedAmount amount: UInt64) {
+        guard channel.label == "motion" else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.motion === channel, channel.bufferedAmount <= 64,
+                  let point = self.pendingPointer else { return }
+            self.send(1, x: point.x, y: point.y)
         }
     }
     nonisolated func dataChannel(_ channel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
