@@ -212,7 +212,10 @@ export class Session {
       this.touchAckTimer=window.setTimeout(()=>this.touchStatus("터치 확인을 지원하지 않는 호스트입니다. 최신 Windows 호스트를 실행하세요."),3500);
     };
     this.control.onmessage=({data})=>{
-      if(data==="touch-ready" || data==="touch-injected" || data==="touch-error"){
+      if(data==="pen-injected" || data==="pen-error"){
+        clearTimeout(this.touchAckTimer);
+        this.touchStatus(data==="pen-injected"?"Windows 네이티브 펜 수신 확인":"Windows가 펜 입력을 거부했습니다.");
+      } else if(data==="touch-ready" || data==="touch-injected" || data==="touch-error"){
         clearTimeout(this.touchAckTimer);
         this.touchStatus(data==="touch-injected"?"Windows 네이티브 터치 수신 확인":data==="touch-ready"?"Windows 터치 준비됨":"Windows가 터치 입력을 거부했습니다.");
       }

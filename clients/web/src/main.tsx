@@ -58,8 +58,10 @@ function App() {
   const [xbox, setXbox] = useState(false);
   const [access, setAccess] = useState<{ clipboard: boolean; hostChanges: boolean }>();
   const contacts = useRef(
-    new Map<number, { slot: number; x: number; y: number }>(),
+    new Map<number, { slot: number; x: number; y: number; pen: boolean }>(),
   );
+  const mouseButtons = useRef(0);
+  const nativeMouse = navigator.userAgent.includes("DesklinkAndroid/1.1");
   const pressedKeys = useRef(new Set<string>());
   const lastFrame = useRef(0),
     lastInteraction = useRef(0),
@@ -82,6 +84,7 @@ function App() {
     stage = useRef<HTMLElement>(null),
     session = useRef<Session | null>(null);
   const release = () => {
+    mouseButtons.current = 0;
     pad.current.points.clear();
     pad.current.dragging = false;
     pad.current.lastTap = 0;
@@ -206,7 +209,7 @@ function App() {
       previous = -1;
     const hold = window.setInterval(() => {
       const first = contacts.current.values().next().value;
-      if (first) session.current?.send(8, first.x, first.y, first.slot * 4 + 1);
+      if (first && !first.pen) session.current?.send(8, first.x, first.y, first.slot * 4 + 1);
     }, 50);
     const frame = () => {
       seen = true;
@@ -254,9 +257,12 @@ function App() {
       if (document.hidden) release();
     };
     window.addEventListener("blur", release);
+    const unlocked = () => { if (!document.pointerLockElement) release(); };
+    document.addEventListener("pointerlockchange", unlocked);
     document.addEventListener("visibilitychange", hide);
     return () => {
       window.removeEventListener("blur", release);
+      document.removeEventListener("pointerlockchange", unlocked);
       document.removeEventListener("visibilitychange", hide);
       session.current?.close("연결 종료");
     };
@@ -367,18 +373,26 @@ function App() {
     action: "move" | "down" | "up",
   ) {
     if (drawer || input.mode === "view") return;
-    if (
-      input.mode !== "direct" && document.pointerLockElement === e.currentTarget &&
-      e.pointerType === "mouse"
-    ) {
-      if (action === "move") session.current?.send(6, e.movementX, e.movementY);
-      else if (e.button >= 0 && e.button <= 2)
-        session.current?.send(
-          7,
-          0,
-          0,
-          e.button * 2 + Number(action === "down"),
-        );
+    if (input.mode === "pad" && e.pointerType === "mouse") {
+      e.preventDefault();
+      const v = e.currentTarget;
+      if (action === "down") {
+        lastInteraction.current = performance.now();
+        v.focus();
+        if (document.pointerLockElement !== v) {
+          v.setPointerCapture(e.pointerId);
+          lockMouse(v);
+        }
+      }
+      if (action === "move" && (e.movementX || e.movementY)) {
+        session.current?.send(6, rotated ? e.movementY : e.movementX, rotated ? -e.movementX : e.movementY);
+      }
+      // A chorded second button is delivered as pointermove.
+      const changed = e.buttons ^ mouseButtons.current;
+      for (const [button, bit] of [[0, 1], [1, 4], [2, 2]]) {
+        if (changed & bit) session.current?.send(7, 0, 0, button * 2 + Number(!!(e.buttons & bit)));
+      }
+      mouseButtons.current = e.buttons;
       return;
     }
     if (action === "down") lastInteraction.current = performance.now();
@@ -459,7 +473,7 @@ function App() {
         const used = new Set(Array.from(active.values(), (v) => v.slot));
         let slot = 0;
         while (used.has(slot)) slot++;
-        finger = { slot, x: xy[0], y: xy[1] };
+        finger = { slot, x: xy[0], y: xy[1], pen: e.pointerType === "pen" };
         active.set(e.pointerId, finger);
         e.currentTarget.focus();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -467,9 +481,9 @@ function App() {
       if (!finger) return;
       [finger.x, finger.y] = xy;
       session.current?.send(
-        8,
+        finger.pen ? 13 : 8,
         ...xy,
-        finger.slot * 4 + (action === "down" ? 0 : action === "move" ? 1 : 2),
+        (finger.pen ? Math.round(e.pressure * 63) : finger.slot) * 4 + (action === "down" ? 0 : action === "move" ? 1 : 2),
       );
       if (action === "up") active.delete(e.pointerId);
       return;
@@ -491,6 +505,38 @@ function App() {
       (e.button << 1) + Number(action === "down"),
     );
   }
+  function lockMouse(v: HTMLVideoElement) {
+    if (nativeMouse) {
+      location.assign("desklink-app://mouse?value=lock");
+      return;
+    }
+    if (v.requestPointerLock) {
+      try {
+        Promise.resolve(v.requestPointerLock()).catch(() => setNotice("게임 마우스 고정을 허용해 주세요."));
+      } catch { setNotice("게임 마우스 고정을 허용해 주세요."); }
+    }
+  }
+  useEffect(() => {
+    if (!nativeMouse || !busy || drawer || input.mode !== "pad") return;
+    const handle = (event: Event) => {
+      const data = (event as CustomEvent<number[]>).detail;
+      if (!data) { release(); return; }
+      const [dx, dy, buttons, wheel] = data;
+      if (dx || dy) session.current?.send(6, rotated ? dy : dx, rotated ? -dx : dy);
+      const changed = buttons ^ mouseButtons.current;
+      for (const [button, bit] of [[0, 1], [1, 4], [2, 2]]) {
+        if (changed & bit) session.current?.send(7, 0, 0, button * 2 + Number(!!(buttons & bit)));
+      }
+      mouseButtons.current = buttons;
+      if (wheel) session.current?.send(4, 0, input.reverse ? -wheel : wheel);
+    };
+    window.addEventListener("desklink:mouse", handle);
+    return () => {
+      window.removeEventListener("desklink:mouse", handle);
+      location.assign("desklink-app://mouse?value=unlock");
+      release();
+    };
+  }, [nativeMouse, busy, drawer, input.mode, rotated, input.reverse]);
   function keyboard(e: React.KeyboardEvent, down: boolean) {
     if (drawer || input.mode === "view" || !input.keyboard) return;
     if (
@@ -590,6 +636,16 @@ function App() {
               onClick={event => { event.stopPropagation(); dismissMenu(); }}
               onContextMenu={event => event.preventDefault()}
             />
+          )}
+          {busy && !drawer && input.mode === "pad" && (
+            <div className="gameMouseButtons">
+              {["좌클릭", "우클릭"].map((label, i) =>
+                <button key={label} onPointerDown={e => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  session.current?.send(7, 0, 0, i * 4 + 1);
+                }} onLostPointerCapture={() => session.current?.send(7, 0, 0, i * 4)}>{label}</button>)}
+            </div>
           )}
           {(message !== "연결됨" || !firstVideo) && !drawer && busy && (
             <div className="connectStatus">
@@ -800,19 +856,12 @@ function App() {
                 </button>
                 <button
                   disabled={
-                    input.mode === "view" || !video.current?.requestPointerLock
+                    input.mode === "view" || (!nativeMouse && !video.current?.requestPointerLock)
                   }
                   onClick={async () => {
                     if(input.mode==="direct")changeInput({...input,mode:"pad"});
                     dismissMenu();
-                    try {
-                      await video.current?.requestPointerLock();
-                    } catch {
-                      setDrawer(true);
-                      setNotice(
-                        "브라우저가 마우스 고정을 허용하지 않았습니다.",
-                      );
-                    }
+                    if (video.current) lockMouse(video.current);
                   }}
                 >
                   게임 마우스 고정 · Esc 해제

@@ -79,7 +79,7 @@ try {
   if (!process.env.DESK_VIDEO_ONLY && !process.env.DESK_MONITOR_TEST) {
     target = spawn(path.join(root, "build/input-target.exe"), [], {
       cwd: root,
-      windowsHide: true,
+      windowsHide: false,
     });
     target.stderr.pipe(process.stderr);
     event = messages(target);
@@ -421,6 +421,36 @@ try {
       throw Error("view-only keyboard control active");
     await input.getByLabel("포인터 모드").selectOption("pad");
     await input.getByLabel(/포인터 감도/).fill("2");
+    if (event && process.env.DESK_GAME_INPUT) {
+      await input.getByLabel("포인터 모드").selectOption("direct");
+      await page.getByRole("button", {name:"닫기",exact:true}).click();
+      const box = await video.boundingBox();
+      const x = box.x + targetPosition.x, y = box.y + targetPosition.y;
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchMouseEvent", {type:"mousePressed",pointerType:"pen",button:"left",buttons:1,force:0.7,x,y,clickCount:1});
+      await event(/^PEN_DOWN$/);
+      await cdp.send("Input.dispatchMouseEvent", {type:"mouseReleased",pointerType:"pen",button:"left",buttons:0,x,y,clickCount:1});
+      await event(/^PEN_UP$/);
+      await cdp.detach();
+      await page.getByRole("button", {name:"세션 설정",exact:true}).click();
+      await input.getByLabel("포인터 모드").selectOption("pad");
+      await page.getByRole("button", {name:"닫기",exact:true}).click();
+      await page.mouse.move(x,y);
+      await page.mouse.down({button:"left"});
+      await event(/^CLICK_DOWN$/);
+      await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+      await page.mouse.down({button:"right"});
+      await event(/^RIGHT_DOWN$/);
+      await page.mouse.move(x+2,y+1);
+      await event(/^RELATIVE /);
+      await page.mouse.up({button:"left"});
+      await event(/^CLICK_UP$/);
+      await page.mouse.up({button:"right"});
+      await event(/^RIGHT_UP$/);
+      await page.evaluate(() => document.exitPointerLock());
+      await page.getByRole("button", {name:"세션 설정",exact:true}).click();
+      console.log("PASS PT_PEN, locked relative WM_INPUT and chorded left/right buttons");
+    }
     await input.getByLabel("포인터 모드").selectOption("direct");
     await input.locator("summary").click();
     const tune = page.locator(".stage .settings:not(.inputSettings)");

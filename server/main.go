@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -211,6 +212,15 @@ func main() {
 			log.Fatal(err)
 		}
 		os.Chdir(filepath.Dir(exe))
+	}
+	if *desktop {
+		dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
+		if os.MkdirAll(dir, 0700) == nil {
+			if f, err := os.OpenFile(filepath.Join(dir, "host-crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+				_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+				_ = f.Close()
+			}
+		}
 	}
 	if *desktop && *ffmpeg == "ffmpeg.exe" {
 		path, err := encoderPath()

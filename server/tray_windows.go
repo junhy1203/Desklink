@@ -236,13 +236,12 @@ func runTray(p *profile, dashboard *dashboardProcess) {
 		postMessage.Call(window, 0x10, 0, 0)
 	}()
 	var msg [48]byte
-	ptr := uintptr(unsafe.Pointer(&msg[0]))
 	for {
-		v, _, _ := proc("GetMessageW").Call(ptr, 0, 0, 0)
+		v, _, _ := proc("GetMessageW").Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
 		if int32(v) <= 0 {
 			return
 		}
-		proc("TranslateMessage").Call(ptr)
-		proc("DispatchMessageW").Call(ptr)
+		proc("TranslateMessage").Call(uintptr(unsafe.Pointer(&msg[0])))
+		proc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&msg[0])))
 	}
 }

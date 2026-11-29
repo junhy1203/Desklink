@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.InputDevice;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -156,9 +158,9 @@ public final class ViewerActivity extends Activity {
         if (APP_PATH.equals(path)) {
             file = "index.html";
             mime = "text/html";
-        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css)")) {
+        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css|svg)")) {
             file = path.substring(APP_PATH.length());
-            mime = file.endsWith(".css") ? "text/css" : "text/javascript";
+            mime = file.endsWith(".svg") ? "image/svg+xml" : file.endsWith(".css") ? "text/css" : "text/javascript";
         } else {
             return null;
         }
@@ -175,14 +177,40 @@ public final class ViewerActivity extends Activity {
     private void open(Uri origin, boolean home, String message) {
         closeViewer();
         dashboard = home;
-        viewer = new WebView(this);
+        viewer = new WebView(this) {
+            @Override public boolean onCapturedPointerEvent(MotionEvent event) {
+                if (!connected || viewer != this || !hasPointerCapture()) return false;
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_CANCEL) { releasePointerCapture(); return true; }
+                float dx = 0, dy = 0;
+                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+                    boolean pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
+                    int axisX = pad ? MotionEvent.AXIS_RELATIVE_X : MotionEvent.AXIS_X;
+                    int axisY = pad ? MotionEvent.AXIS_RELATIVE_Y : MotionEvent.AXIS_Y;
+                    dx = event.getAxisValue(axisX);
+                    dy = event.getAxisValue(axisY);
+                    for (int i = 0; i < event.getHistorySize(); i++) {
+                        dx += event.getHistoricalAxisValue(axisX, i);
+                        dy += event.getHistoricalAxisValue(axisY, i);
+                    }
+                }
+                int wheel = Math.round(120 * event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[" +
+                    Math.round(dx) + "," + Math.round(dy) + "," + (event.getButtonState() & 7) + "," + wheel + "]}))", null);
+                return true;
+            }
+            @Override public void onPointerCaptureChange(boolean captured) {
+                super.onPointerCaptureChange(captured);
+                if (!captured) evaluateJavascript("window.dispatchEvent(new Event('desklink:mouse'))", null);
+            }
+        };
         viewer.setBackgroundColor(DARK);
         viewer.getSettings().setJavaScriptEnabled(true);
         viewer.getSettings().setDomStorageEnabled(true);
         viewer.getSettings().setAllowFileAccess(false);
         viewer.getSettings().setAllowContentAccess(false);
         viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() + " DesklinkAndroid/1.0");
+        viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() + " DesklinkAndroid/1.1");
         viewer.setWebViewClient(new WebViewClient() {
             private boolean notified;
             private boolean committed;
@@ -225,9 +253,15 @@ public final class ViewerActivity extends Activity {
                         bars();
                     } else if ("session".equals(action)) {
                         connected = "open".equals(uri.getQueryParameter("value"));
+                        if (!connected && view.hasPointerCapture()) view.releasePointerCapture();
                         if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         bars();
+                    } else if ("mouse".equals(action)) {
+                        if (connected && "lock".equals(uri.getQueryParameter("value")) && view.hasWindowFocus()) {
+                            view.requestFocus();
+                            view.requestPointerCapture();
+                        } else if (view.hasPointerCapture()) view.releasePointerCapture();
                     } else if (home && "direct".equals(action)) {
                         view.post(() -> direct(uri.getQueryParameter("address")));
                     }
@@ -339,6 +373,7 @@ public final class ViewerActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (viewer != null && viewer.hasPointerCapture()) { viewer.releasePointerCapture(); return; }
         if (viewer == null) { super.onBackPressed(); return; }
         viewer.evaluateJavascript("window.dispatchEvent(new Event('desklink:back',{cancelable:true}))", handled -> {
             if ("false".equals(handled)) return;

@@ -148,7 +148,12 @@ namespace Desklink
                 core.ProcessFailed += (source, eventArgs) => {
                     if (eventArgs.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
                         eventArgs.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
-                        ShowError("대시보드 표시가 중단됐습니다. 호스트를 다시 실행해 주세요.");
+                    {
+                        // The host owns the session and can recreate this UI with a fresh WebView.
+                        Environment.ExitCode = 74;
+                        parentClosed = true;
+                        Close();
+                    }
                 };
                 core.Navigate(origin.AbsoluteUri + "#manage=" + launch.Token +
                     (launch.Settings || settingsPending ? "&panel=settings" : ""));

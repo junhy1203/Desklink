@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -70,7 +73,7 @@ func (c *controls) accept(label string, b []byte) {
 		if op != 1 {
 			return
 		}
-	} else if label != "control" || op < 2 || op > 11 {
+	} else if label != "control" || (op != 13 && (op < 2 || op > 11)) {
 		return
 	}
 	seq := binary.LittleEndian.Uint32(b[4:8])
@@ -167,7 +170,18 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if cloud != nil {
 		config.ICEServers = cloud.servers
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(config)
+	media := &webrtc.MediaEngine{}
+	if err := media.RegisterDefaultCodecs(); err != nil {
+		return err
+	}
+	registry := &interceptor.Registry{}
+	// Keep high-rate frame bursts available for retransmission over longer RTTs.
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(media, registry,
+		webrtc.WithNackResponderOptions(nack.ResponderSize(8192))); err != nil {
+		return err
+	}
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media),
+		webrtc.WithInterceptorRegistry(registry)).NewPeerConnection(config)
 	if err != nil {
 		return err
 	}
@@ -221,7 +235,14 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		return err
 	}
 	done := make(chan error, 1)
-	go func() { done <- helper.Wait(); cancel() }()
+	go func() {
+		err := helper.Wait()
+		if ctx.Err() == nil {
+			log.Printf("input helper exited during session: %v", err)
+		}
+		done <- err
+		cancel()
+	}()
 	access := requestedAccess(ctx)
 	c := controls{pipe: pipe, ctx: ctx, suspended: true, allowHostChanges: access.HostChanges}
 	var controlMu sync.Mutex
@@ -230,7 +251,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		scan := bufio.NewScanner(inputStatus)
 		for scan.Scan() {
 			state := scan.Text()
-			if state == "touch-injected" || state == "touch-error" {
+			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" || state == "pen-error" {
 				controlMu.Lock()
 				if feedback != nil {
 					_ = feedback.SendText(state)
@@ -306,7 +327,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		switch s {
 		case webrtc.PeerConnectionStateConnected:
 			once.Do(func() { close(ready) })
-		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			cancel()
 		}
 	})

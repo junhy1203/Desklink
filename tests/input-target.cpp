@@ -21,7 +21,16 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM k, LPARAM l) {
     }
     if(m==WM_POINTERDOWN || m==WM_POINTERUP) {
         POINTER_INPUT_TYPE type{};
-        if(GetPointerType(GET_POINTERID_WPARAM(k),&type) && type==PT_TOUCH) {
+        if(GetPointerType(GET_POINTERID_WPARAM(k),&type) && type==PT_PEN) {
+            if(m==WM_POINTERUP) {
+                POINTER_INFO pen{};
+                if(GetPointerInfo(GET_POINTERID_WPARAM(k), &pen))
+                    SetCursorPos(pen.ptPixelLocation.x, pen.ptPixelLocation.y);
+            }
+            puts(m==WM_POINTERDOWN?"PEN_DOWN":"PEN_UP");
+            return 0;
+        }
+        if(type==PT_TOUCH) {
             if(m==WM_POINTERDOWN){clicked=!clicked;InvalidateRect(w,nullptr,FALSE);UpdateWindow(w);}
             puts(m==WM_POINTERDOWN?"TOUCH_DOWN":"TOUCH_UP");
             return 0;
@@ -29,6 +38,15 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM k, LPARAM l) {
     }
     if(m==WM_LBUTTONDOWN) {clicked=!clicked;InvalidateRect(w,nullptr,FALSE);UpdateWindow(w);puts("CLICK_DOWN");}
     if(m==WM_LBUTTONUP) puts("CLICK_UP");
+    if(m==WM_RBUTTONDOWN) puts("RIGHT_DOWN");
+    if(m==WM_RBUTTONUP) puts("RIGHT_UP");
+    if(m==WM_INPUT) {
+        RAWINPUT input{}; UINT size=sizeof(input);
+        if(GetRawInputData(reinterpret_cast<HRAWINPUT>(l),RID_INPUT,&input,&size,sizeof(RAWINPUTHEADER))==size &&
+           input.header.dwType==RIM_TYPEMOUSE && !(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE) &&
+           (input.data.mouse.lLastX || input.data.mouse.lLastY))
+            printf("RELATIVE %ld %ld\n",input.data.mouse.lLastX,input.data.mouse.lLastY);
+    }
     if(m==WM_KEYDOWN && k=='A') puts("KEY_DOWN");
     if(m==WM_KEYUP && k=='A') puts("KEY_UP");
     if(m==WM_TIMER){
@@ -98,6 +116,8 @@ int main(int argc,char** argv){
         (r.left+r.right)/2-200+frame.left,(r.top+r.bottom)/2-80+frame.top,
         frame.right-frame.left,frame.bottom-frame.top,nullptr,nullptr,wc.hInstance,nullptr);
     if(!w)return 2;
+    RAWINPUTDEVICE mouseDevice{1,2,0,w};
+    if(!RegisterRawInputDevices(&mouseDevice,1,sizeof(mouseDevice)))return 2;
     if (!CreateWindowW(L"BUTTON",L"\uc2dc\ud5d8 \uc885\ub8cc",WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         280,12,108,36,w,reinterpret_cast<HMENU>(closeButtonId),wc.hInstance,nullptr)) return 2;
     ShowWindow(w,SW_SHOW);

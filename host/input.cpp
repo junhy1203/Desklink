@@ -23,6 +23,54 @@ struct Event {
   int32_t x, y;
 };
 static_assert(sizeof(Event) == 16);
+class Pen {
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  decltype(&CreateSyntheticPointerDevice) createDevice =
+      reinterpret_cast<decltype(createDevice)>(GetProcAddress(user32, "CreateSyntheticPointerDevice"));
+  decltype(&InjectSyntheticPointerInput) injectPointer =
+      reinterpret_cast<decltype(injectPointer)>(GetProcAddress(user32, "InjectSyntheticPointerInput"));
+  decltype(&DestroySyntheticPointerDevice) destroyDevice =
+      reinterpret_cast<decltype(destroyDevice)>(GetProcAddress(user32, "DestroySyntheticPointerDevice"));
+  HSYNTHETICPOINTERDEVICE device = nullptr;
+  POINTER_TYPE_INFO pointer{};
+  bool pressed = false;
+
+  bool inject(POINTER_FLAGS flags) {
+    pointer.penInfo.pointerInfo.pointerFlags = flags;
+    return injectPointer(device, &pointer, 1) != FALSE;
+  }
+
+public:
+  ~Pen() { if (device) destroyDevice(device); }
+  void release() {
+    if (pressed) inject(POINTER_FLAG_CANCELED | POINTER_FLAG_UP);
+    pressed = false;
+  }
+  bool event(const Event &e, const RECT &r) {
+    const unsigned phase = e.flags & 3;
+    if (phase > 2 || ((phase == 0) == pressed)) return false;
+    if (!createDevice || !injectPointer || !destroyDevice) return false;
+    if (!device) device = createDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT);
+    if (!device) return false;
+    pointer.type = PT_PEN;
+    auto &pen = pointer.penInfo;
+    pen.pointerInfo.pointerType = PT_PEN;
+    pen.pointerInfo.pointerId = 1;
+    const POINT location = {
+        r.left + MulDiv(std::clamp(e.x, 0, 65535), r.right-r.left-1, 65535),
+        r.top + MulDiv(std::clamp(e.y, 0, 65535), r.bottom-r.top-1, 65535)};
+    const bool moved = location.x != pen.pointerInfo.ptPixelLocation.x ||
+                       location.y != pen.pointerInfo.ptPixelLocation.y;
+    pen.pointerInfo.ptPixelLocation = location;
+    pen.penMask = PEN_MASK_PRESSURE;
+    pen.pressure = MulDiv(e.flags >> 2, 1024, 63);
+    constexpr auto contact = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
+    if (phase == 2 && moved && !inject(contact | POINTER_FLAG_UPDATE)) return false;
+    if (!inject(phase == 2 ? POINTER_FLAG_UP : contact | (phase == 0 ? POINTER_FLAG_DOWN : POINTER_FLAG_UPDATE))) return false;
+    pressed = phase != 2;
+    return true;
+  }
+};
 class TouchScreen {
   std::array<POINTER_TOUCH_INFO, 10> slots{};
   bool initialized = false;
@@ -172,6 +220,8 @@ int main(int argc, char **argv) {
   std::array<bool, 512> keys{};
   std::array<bool, 3> buttons{};
   TouchScreen touch;
+  Pen pen;
+  bool penConfirmed = false;
   bool touchConfirmed=false;
   bool lockAtEnd = false;
   const DWORD down[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
@@ -179,6 +229,7 @@ int main(int argc, char **argv) {
   const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
                       MOUSEEVENTF_RIGHTUP};
   auto release = [&] {
+    pen.release();
     touch.release();
     for (unsigned i = 0; i < keys.size(); ++i)
       if (keys[i] && key(i, false))
@@ -198,7 +249,7 @@ int main(int argc, char **argv) {
       monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(handle));
       continue;
     }
-    if (e.op == 1 || e.op == 2 || e.op == 8) {
+    if (e.op == 1 || e.op == 2 || e.op == 8 || e.op == 13) {
       MONITORINFO info{};
       info.cbSize = sizeof(info);
       if (!GetMonitorInfoW(monitor, &info)) {
@@ -223,7 +274,7 @@ int main(int argc, char **argv) {
                      MOUSEEVENTF_VIRTUALDESK,
                  axis(e.x, r.left, r.right - r.left, left, width),
                  axis(e.y, r.top, r.bottom - r.top, top, height)))
-        break;
+        continue;
     }
     if (e.op == 10) {
       lockAtEnd = e.x == 1;
@@ -247,6 +298,12 @@ int main(int argc, char **argv) {
           }
         }
       }
+    } else if (e.op == 13) {
+      if (!pen.event(e, r)) {
+        puts("pen-error"); fflush(stdout); pen.release(); penConfirmed = false;
+      } else if (!penConfirmed && (e.flags & 3) == 0) {
+        puts("pen-injected"); fflush(stdout); penConfirmed = true;
+      }
     } else if (e.op == 8) {
       if (!touch.event(e, r)) {
         puts("touch-error");fflush(stdout);touch.release();touchConfirmed=false;
@@ -259,32 +316,27 @@ int main(int argc, char **argv) {
       in.ki.wScan = static_cast<WORD>(e.x);
       in.ki.dwFlags = KEYEVENTF_UNICODE;
       if (!emit(in))
-        break;
+        continue;
       in.ki.dwFlags |= KEYEVENTF_KEYUP;
-      if (!emit(in))
-        break;
+      emit(in);
     } else if (e.op == 6) {
-      if (!mouse(MOUSEEVENTF_MOVE, std::clamp(e.x, -2048, 2048),
-                 std::clamp(e.y, -2048, 2048)))
-        break;
+      mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE, std::clamp(e.x, -2048, 2048),
+            std::clamp(e.y, -2048, 2048));
     } else if (e.op == 2 || e.op == 7) {
       unsigned b = e.flags >> 1;
       bool pressed = e.flags & 1;
       if (b < 3 && buttons[b] != pressed) {
-        if (!mouse(pressed ? down[b] : up[b]))
-          break;
-        buttons[b] = pressed;
+        if (mouse(pressed ? down[b] : up[b])) buttons[b] = pressed;
+        else release();
       }
     } else if (e.op == 3 && e.x > 0 && e.x < 512) {
       bool pressed = e.flags & 1;
       if (keys[e.x] != pressed) {
-        if (!key(e.x, pressed))
-          break;
-        keys[e.x] = pressed;
+        if (key(e.x, pressed)) keys[e.x] = pressed;
+        else release();
       }
     } else if (e.op == 4) {
-      if (!mouse(MOUSEEVENTF_WHEEL, 0, 0, std::clamp(e.y, -1200, 1200)))
-        break;
+      mouse(MOUSEEVENTF_WHEEL, 0, 0, std::clamp(e.y, -1200, 1200));
     } else if (e.op == 5)
       release();
   }
