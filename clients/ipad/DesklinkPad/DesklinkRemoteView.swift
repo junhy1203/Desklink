@@ -42,7 +42,8 @@ struct DesklinkRemoteView: View {
                                 allowed: !panel && scenePhase == .active && session.status == "연결됨",
                                 zoom: $zoom)
                 }
-                if session.status != "연결됨" && !panel {
+                if scenePhase != .active { Color.black.accessibilityHidden(true) }
+                if (session.status != "연결됨" || scenePhase == .inactive) && !panel {
                     connectionStatus
                 }
                 if panel {
@@ -57,7 +58,6 @@ struct DesklinkRemoteView: View {
                         .transition(.opacity)
                 }
                 if session.track != nil { floating(in: screen.size) }
-                if scenePhase != .active { Color.black.accessibilityHidden(true) }
             }
             .foregroundStyle(.white)
             .tint(palette.blue)
@@ -86,7 +86,8 @@ struct DesklinkRemoteView: View {
         VStack(spacing: 12) {
             if !session.failed { ProgressView() }
             Text(target.title).font(.headline).lineLimit(1)
-            Text(session.status).multilineTextAlignment(.center)
+            Text(scenePhase == .inactive && !session.failed ? "앱이 활성화되면 화면을 표시합니다." : session.status)
+                .multilineTextAlignment(.center)
             HStack {
                 if session.failed {
                     Button("다시 연결") { session.start(directory: directory) }.buttonStyle(.borderedProminent)
