@@ -8,7 +8,8 @@ struct DesklinkRemoteView: View {
     let target: RemoteTarget
     @ObservedObject var directory: DesklinkDirectory
     @StateObject private var session: RemoteSession
-    @Environment(\.dismiss) private var dismiss
+    private let dismiss: () -> Void
+    private let lockMouse: (Bool) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("desklink.controls.side") private var left = false
     @AppStorage("desklink.controls.height") private var height = 0.5
@@ -23,9 +24,12 @@ struct DesklinkRemoteView: View {
     @FocusState private var textFocused: Bool
     private let palette = DesklinkPalette(dark: true)
 
-    init(target: RemoteTarget, directory: DesklinkDirectory) {
+    init(target: RemoteTarget, directory: DesklinkDirectory, close: @escaping () -> Void,
+         lockMouse: @escaping (Bool) -> Void) {
         self.target = target
         self.directory = directory
+        self.dismiss = close
+        self.lockMouse = lockMouse
         _session = StateObject(wrappedValue: RemoteSession(target: target))
     }
 
@@ -75,6 +79,9 @@ struct DesklinkRemoteView: View {
             updateIdleTimer()
         }
         .onChange(of: session.status) { _, _ in updateIdleTimer() }
+        .onChange(of: pad && !panel && scenePhase == .active && session.status == "연결됨", initial: true) {
+            _, lock in lockMouse(lock)
+        }
     }
 
     private func updateIdleTimer() {
@@ -107,6 +114,7 @@ struct DesklinkRemoteView: View {
             DesklinkMark().frame(width: 50, height: 50).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityLabel(panel ? "세션 설정 닫기" : "세션 설정")
+            .keyboardShortcut("m", modifiers: [.command, .shift])
             .position(x: min(size.width - 25, max(25, x + offset.width)),
                       y: min(size.height - 25, max(25, y + offset.height)))
             .simultaneousGesture(DragGesture(minimumDistance: 8)

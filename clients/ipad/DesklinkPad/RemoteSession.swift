@@ -106,6 +106,8 @@ final class RemoteSession: NSObject, ObservableObject {
     private var receivedVideo = false
     private var targetFPS = 60
     private var targetMbps = 12
+    private var sentFPS = 0
+    private var sentMbps = 0
     private var lastStats: (frames: Double, bytes: Double, collected: Date)?
     private var directory: DesklinkDirectory?
     private let target: RemoteTarget
@@ -193,13 +195,19 @@ final class RemoteSession: NSObject, ObservableObject {
         ["fps": targetFPS, "mbps": targetMbps, "preset": 2, "width": 0, "height": 0, "hideCursor": false]
     }
 
+    private var offerQuality: [String: Any] {
+        sentFPS = targetFPS
+        sentMbps = targetMbps
+        return quality
+    }
+
     private func connectCloud(_ directory: DesklinkDirectory, pc: RTCPeerConnection, device: DesklinkDevice,
                               generation expected: Int) async throws {
         if pc.iceGatheringState != .complete { try await Task.sleep(nanoseconds: 550_000_000) }
         guard let sdp = pc.localDescription?.sdp else { throw DesklinkFailure.response }
         struct OfferResponse: Decodable { let session: String }
         let offer: OfferResponse = try await directory.call("offer", [
-            "device": device.id, "offer": ["version": 1, "trickle": true, "SDP": ["type": "offer", "sdp": sdp], "quality": quality]
+            "device": device.id, "offer": ["version": 1, "trickle": true, "SDP": ["type": "offer", "sdp": sdp], "quality": offerQuality]
         ])
         guard generation == expected else {
             _ = try? await directory.send("close", ["session": offer.session])
@@ -263,7 +271,7 @@ final class RemoteSession: NSObject, ObservableObject {
         self.socket = socket
         socket.resume()
         let data = try JSONSerialization.data(withJSONObject: [
-            "version": 1, "code": invite, "SDP": ["type": "offer", "sdp": sdp], "quality": quality
+            "version": 1, "code": invite, "SDP": ["type": "offer", "sdp": sdp], "quality": offerQuality
         ])
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
         status = "호스트 승인 대기"
@@ -411,8 +419,11 @@ final class RemoteSession: NSObject, ObservableObject {
     func quality(fps: Int, mbps: Int) {
         targetFPS = fps
         targetMbps = mbps
-        if let tuning, let data = try? JSONSerialization.data(withJSONObject: quality) {
-            _ = tuning.sendData(RTCDataBuffer(data: data, isBinary: false))
+        if (fps != sentFPS || mbps != sentMbps), let tuning, tuning.readyState == .open,
+           let data = try? JSONSerialization.data(withJSONObject: quality),
+           tuning.sendData(RTCDataBuffer(data: data, isBinary: false)) {
+            sentFPS = fps
+            sentMbps = mbps
         }
     }
 
@@ -478,6 +489,15 @@ extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         guard !buffer.isBinary, buffer.data.count <= 65536 else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if self.control === channel {
+                switch String(decoding: buffer.data, as: UTF8.self) {
+                case "touch-injected": self.toolNotice = "Windows 네이티브 터치 수신 확인"
+                case "pen-injected": self.toolNotice = "Windows 네이티브 펜 수신 확인"
+                case "touch-error", "pen-error": self.toolNotice = "Windows에서 입력을 처리하지 못했습니다."
+                default: break
+                }
+                return
+            }
             if self.sound === channel && String(decoding: buffer.data, as: UTF8.self) == "unavailable" {
                 self.audioEnabled = false
                 self.toolNotice = "호스트 오디오를 사용할 수 없습니다."
