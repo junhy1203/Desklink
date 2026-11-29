@@ -18,7 +18,7 @@ Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호�
 
 ### Windows 시작
 
-프로젝트 루트의 PowerShell에서 실행한다. 빌드된 호스트와 웹 앱, 사용자별 도구 캐시의 FFmpeg를 사용한다.
+프로젝트 루트의 PowerShell에서 실행한다. 빌드된 호스트와 웹 앱을 사용하며, 첫 실행에 영상 엔진을 사용자별 캐시에 설치한다.
 
 ```powershell
 .\infrastructure\start.ps1
@@ -47,7 +47,7 @@ Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호�
 ## 새 Windows 11 PC에서 빌드
 
 - 개발 도구는 CMake 3.21 이상, Visual Studio 2022 C++ 데스크톱 워크로드 및 Windows SDK, Go 1.25 이상, Node.js 22.12 이상이 필요하다. 이 PC에서는 CMake 4.1.2, Zig 0.13.0의 Clang, Go 1.27.4, Node.js 24.22.1로 빌드했다.
-- 인터랙티브 Windows 세션, NVIDIA GPU와 호환되는 드라이버, `ddagrab`과 `h264_nvenc`를 포함한 FFmpeg가 필요하다. 실측 환경은 FFmpeg 9.1 Essentials다. FFmpeg는 PATH 또는 `DESK_FFMPEG` 환경변수로 지정한다.
+- 인터랙티브 Windows 세션과 NVIDIA GPU 및 호환 드라이버가 필요하다. 호스트는 `gfxcapture`의 `dup_frames`와 `h264_nvenc`를 지원하는 FFmpeg 빌드를 내려받고 체크섬을 확인한다. 같은 기능을 지원하는 FFmpeg는 `DESK_FFMPEG`로 지정할 수 있다.
 - Go와 웹 의존성은 `server/go.mod`, `go.sum`, `clients/web/package-lock.json`에 고정했다. 웹 정적 파일은 호스트가 직접 제공한다.
 
 프로젝트 루트에서 실행한다. 다음은 MSVC용 구성이다.
@@ -89,7 +89,6 @@ Copy-Item build/cmake-zig/desk-input.exe,build/cmake-zig/input-target.exe build 
 시험 창은 **시험 종료**, 제목 표시줄의 **×**, **Esc**, **Alt+F4**로 닫을 수 있다. 조작하지 않아도 시작한 지 3분이 지나면 시험 창 프로세스가 종료된다. 실제 사용자 세션을 종료하려면 제어 메뉴의 **연결 종료**를 사용한다.
 
 ```powershell
-$env:DESK_FFMPEG = "$env:LOCALAPPDATA\RemoteDeskTools\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe"
 node tests/browser.mjs
 # 테스트 호스트의 인코더만 중단하여 자동 복구까지 확인
 $env:DESK_RECOVERY = '1'

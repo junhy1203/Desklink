@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-var ffmpeg = flag.String("ffmpeg", "ffmpeg.exe", "FFmpeg with ddagrab and h264_nvenc")
+var ffmpeg = flag.String("ffmpeg", "", "FFmpeg with gfxcapture dup_frames and h264_nvenc (defaults to the pinned build)")
 var input = flag.String("input", "build/desk-input.exe", "Windows input helper")
 var web = flag.String("web", "clients/web/dist", "built web assets")
 var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
@@ -222,10 +222,12 @@ func main() {
 			}
 		}
 	}
-	if *desktop && *ffmpeg == "ffmpeg.exe" {
-		path, err := encoderPath()
+	if *ffmpeg == "" {
+		path, err := encoderPath(*desktop)
 		if err != nil {
-			dialog(err.Error())
+			if *desktop {
+				dialog(err.Error())
+			}
 			log.Fatal(err)
 		}
 		*ffmpeg = path

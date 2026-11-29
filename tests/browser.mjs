@@ -10,8 +10,7 @@ const host = spawn(
   [
     "-listen",
     "127.0.0.1:0",
-    "-ffmpeg",
-    process.env.DESK_FFMPEG || "ffmpeg.exe",
+    ...(process.env.DESK_FFMPEG ? ["-ffmpeg", process.env.DESK_FFMPEG] : []),
   ],
   { cwd: root, windowsHide: true },
 );

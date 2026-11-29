@@ -54,7 +54,7 @@ Windows RTX 4060의 NVENC로 동일한 2360×1640, 60fps 합성 영상 240프레
 
 ```powershell
 go build -o build/motion-source.exe tests/motion-source.go
-$env:DESK_REAL_FFMPEG = "$env:LOCALAPPDATA\RemoteDeskTools\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe"
+$env:DESK_REAL_FFMPEG = "$env:LOCALAPPDATA\Desklink\encoder-2026-11-26-git-17de9f8597\ffmpeg.exe"
 $env:DESK_FFMPEG = (Resolve-Path build/motion-source.exe).Path
 $env:DESK_TEST_MBPS = '500'
 $env:DESK_VIDEO_ONLY = '1'

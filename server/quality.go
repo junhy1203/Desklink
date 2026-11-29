@@ -53,8 +53,10 @@ func (q Quality) args(d display) []string {
 	}
 	w := max(2, int(math.Round(float64(d.width)*ratio/2))*2)
 	h := max(2, int(math.Round(float64(d.height)*ratio/2))*2)
-	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect", w, h)
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source, "-fps_mode", "passthrough", "-delay", "0"}
+	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect:dup_frames=1", w, h)
+	// Fill missed capture intervals at the requested cadence before encoding.
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source,
+		"-r", strconv.Itoa(q.FPS), "-fps_mode", "cfr", "-delay", "0"}
 	rate := strconv.Itoa(q.Mbps) + "M"
 	bufferFrames := 1
 	if q.Preset == 3 {

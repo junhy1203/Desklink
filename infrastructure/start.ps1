@@ -12,15 +12,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-if (!$FFmpeg) {
-    $installed = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
-    if ($installed) { $FFmpeg = $installed.Source }
-    else {
-        $FFmpeg = Join-Path $env:LOCALAPPDATA 'RemoteDeskTools\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe'
-    }
-}
-$arguments = @('-listen', $Listen, '-ffmpeg', $FFmpeg, '-input', (Join-Path $root 'build\desk-input.exe'),
+$arguments = @('-listen', $Listen, '-input', (Join-Path $root 'build\desk-input.exe'),
     '-web', (Join-Path $root 'clients\web\dist'), '-fps', $Fps, '-mbps', $Mbps)
+if ($FFmpeg) { $arguments += @('-ffmpeg', $FFmpeg) }
 if ($Certificate) { $arguments += @('-cert', $Certificate) }
 if ($PrivateKey) { $arguments += @('-key', $PrivateKey) }
 if ($UsbMediaPort) { $arguments += @('-usb-media-port', "$UsbMediaPort") }
