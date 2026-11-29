@@ -34,7 +34,8 @@ case "$mode" in
     app="$stage/Payload/Desklink.app"
     mkdir -p "$stage/Payload"
     ditto "$work/derived/Build/Products/Release-iphoneos/Desklink.app" "$app"
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:0' "$app/Info.plist")" == 2 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:0' "$app/Info.plist")" == 1 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:1' "$app/Info.plist")" == 2 ]]
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")" == iPhoneOS ]]
     [[ ! -e "$app/embedded.mobileprovision" ]]
     binaries=("$app/Desklink" "$app/Frameworks/WebRTC.framework/WebRTC")

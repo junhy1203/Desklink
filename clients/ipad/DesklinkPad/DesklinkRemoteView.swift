@@ -1,4 +1,5 @@
 import AVFoundation
+import GameController
 import SwiftUI
 import UIKit
 @preconcurrency import WebRTC
@@ -52,6 +53,12 @@ struct DesklinkRemoteView: View {
                         .transition(.opacity)
                 }
                 if session.track != nil { floating(in: screen.size) }
+                if pad && !panel && session.status == "연결됨" {
+                    HStack {
+                        MouseButton(title: "좌클릭", flags: 0, session: session)
+                        MouseButton(title: "우클릭", flags: 4, session: session)
+                    }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
                 if scenePhase != .active { Color.black.accessibilityHidden(true) }
             }
             .foregroundStyle(.white)
@@ -138,7 +145,7 @@ struct DesklinkRemoteView: View {
                             .font(.caption).foregroundStyle(palette.muted)
                     }
                     Picker("마우스 조작", selection: $pad) {
-                        Text("터치로 위치 선택").tag(false); Text("터치패드").tag(true)
+                        Text("Windows 터치·펜").tag(false); Text("마우스 커서").tag(true)
                     }.pickerStyle(.segmented)
                     Slider(value: $zoom, in: 1...4, step: 0.1) { Text("화면 확대") }
                     HStack {
@@ -202,6 +209,24 @@ struct DesklinkRemoteView: View {
     }
 }
 
+private struct MouseButton: View {
+    let title: String
+    let flags: UInt8
+    let session: RemoteSession
+    @State private var down = false
+    var body: some View {
+        Text(title).padding(12).background(.thinMaterial, in: Capsule())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
+                if !down { down = true; session.send(7, flags: flags | 1) }
+            }.onEnded { _ in release() }).onDisappear { release() }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { session.send(7, flags: flags | 1); session.send(7, flags: flags) }
+    }
+    private func release() {
+        if down { down = false; session.send(7, flags: flags) }
+    }
+}
+
 private struct RemoteVideo: UIViewRepresentable {
     let track: RTCVideoTrack
     let session: RemoteSession
@@ -230,7 +255,14 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
     private let renderer = RTCMTLVideoView(frame: .zero)
     private var track: RTCVideoTrack?
     weak var session: RemoteSession?
-    var pad = false
+    var pad = false {
+        didSet {
+            guard oldValue != pad else { return }
+            resetInput()
+            for gesture in padGestures { gesture.isEnabled = pad }
+            updateMouse()
+        }
+    }
     var zoom: CGFloat = 1 { didSet { if oldValue != zoom { setNeedsLayout() } } }
     var changeZoom: ((CGFloat) -> Void)?
     private var enabled = false
@@ -239,10 +271,14 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
     private var press = false
     private var held = Set<Int32>()
     private var pinchStart: CGFloat = 1
+    private var padGestures: [UIGestureRecognizer] = []
+    private var contacts: [UITouch: UInt8] = [:]
+    private weak var mouse: GCMouseInput?
 
     init() {
         super.init(frame: .zero)
         clipsToBounds = true
+        isMultipleTouchEnabled = true
         renderer.videoContentMode = .scaleAspectFit
         renderer.isUserInteractionEnabled = false
         renderer.delegate = self
@@ -258,13 +294,16 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
         scroll.minimumNumberOfTouches = 2
         scroll.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(scale(_:)))
-        let direct = [click, right, move, scroll, pinch]
-        for gesture in direct {
+        padGestures = [click, right, move, scroll, pinch]
+        for gesture in padGestures {
+            gesture.isEnabled = false
             gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             gesture.delegate = self
             addGestureRecognizer(gesture)
         }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMouse), name: .GCMouseDidConnect, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMouse), name: .GCMouseDidDisconnect, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -287,13 +326,44 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
     func permitInput(_ value: Bool) {
         guard enabled != value else { return }
         enabled = value
+        updateMouse()
         if value {
             becomeFirstResponder()
         } else {
-            session?.release()
-            held.removeAll()
-            press = false
+            resetInput()
             resignFirstResponder()
+        }
+    }
+
+    private func resetInput() {
+        session?.release()
+        contacts.removeAll()
+        held.removeAll()
+        press = false
+    }
+
+    @objc private func updateMouse() {
+        let next = enabled && pad ? GCMouse.mice().first?.mouseInput : nil
+        guard mouse !== next else { return }
+        if let mouse {
+            mouse.mouseMovedHandler = nil
+            mouse.leftButton.pressedChangedHandler = nil
+            mouse.rightButton?.pressedChangedHandler = nil
+            mouse.middleButton?.pressedChangedHandler = nil
+            session?.release()
+        }
+        mouse = next
+        guard let next else { return }
+        next.mouseMovedHandler = { [weak self] source, dx, dy in
+            guard let self, self.mouse === source else { return }
+            self.session?.send(6, x: Int32(dx.rounded()), y: Int32(-dy.rounded()))
+        }
+        let buttons: [GCControllerButtonInput?] = [next.leftButton, next.middleButton, next.rightButton]
+        for (index, button) in buttons.enumerated() {
+            button?.pressedChangedHandler = { [weak self, weak next] _, _, down in
+                guard let self, let next, self.mouse === next else { return }
+                self.session?.send(7, flags: UInt8(index * 2 + (down ? 1 : 0)))
+            }
         }
     }
 
@@ -305,13 +375,13 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
         }
     }
 
-    private func point(_ point: CGPoint) -> (Int32, Int32)? {
+    private func point(_ point: CGPoint, captured: Bool = false) -> (Int32, Int32)? {
         guard videoSize.width > 0, videoSize.height > 0 else { return nil }
         let fitted = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
         let expanded = CGRect(x: bounds.midX - fitted.width * zoom / 2,
                               y: bounds.midY - fitted.height * zoom / 2,
                               width: fitted.width * zoom, height: fitted.height * zoom)
-        if !press && !expanded.contains(point) { return nil }
+        if !captured && !press && !expanded.contains(point) { return nil }
         let x = Int32((max(0, min(1, (point.x - expanded.minX) / expanded.width)) * 65535).rounded())
         let y = Int32((max(0, min(1, (point.y - expanded.minY) / expanded.height)) * 65535).rounded())
         return (x, y)
@@ -369,12 +439,30 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
     }
 
     @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-        if enabled, let (x, y) = point(gesture.location(in: self)) { session?.send(1, x: x, y: y) }
+        if enabled, !pad, let (x, y) = point(gesture.location(in: self)) { session?.send(1, x: x, y: y) }
+    }
+
+    private func nativeContact(_ touch: UITouch, phase: UInt8) {
+        guard enabled, !pad, touch.type == .direct || touch.type == .pencil,
+              let (x, y) = point(touch.location(in: self), captured: contacts[touch] != nil) else { return }
+        if phase == 0 {
+            guard let slot = (UInt8(0)..<10).first(where: { !contacts.values.contains($0) }) else { return }
+            contacts[touch] = slot
+        }
+        guard let slot = contacts[touch] else { return }
+        if touch.type == .pencil {
+            let pressure = touch.maximumPossibleForce > 0 ? touch.force / touch.maximumPossibleForce : 0.5
+            session?.send(13, x: x, y: y, flags: UInt8((min(1, max(0, pressure)) * 63).rounded()) * 4 + phase)
+        } else {
+            session?.send(8, x: x, y: y, flags: slot * 4 + phase)
+        }
+        if phase == 2 { contacts.removeValue(forKey: touch) }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        if enabled, let pointer = touches.first(where: { $0.type == .indirectPointer }),
+        for touch in touches { nativeContact(touch, phase: 0) }
+        if enabled, !pad, let pointer = touches.first(where: { $0.type == .indirectPointer }),
            let (x, y) = point(pointer.location(in: self)) {
             press = true
             let flag: UInt8 = event?.buttonMask.contains(.secondary) == true ? 5 : 1
@@ -382,14 +470,20 @@ private final class TouchSurface: UIView, RTCVideoViewDelegate, UIGestureRecogni
         }
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        for touch in touches { nativeContact(touch, phase: 1) }
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        for touch in touches { nativeContact(touch, phase: 2) }
         if enabled, press, touches.contains(where: { $0.type == .indirectPointer }) { session?.release(); press = false }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        if press { session?.release(); press = false }
+        if press || !contacts.isEmpty { resetInput() }
     }
 
     private static let letters: [Int32] = [
