@@ -1,0 +1,462 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/windows"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+	"unsafe"
+)
+
+const cloudOrigin = "https://word.junhyuk.site"
+const deskOrigin = "https://desk.junhyuk.site"
+
+// Keep pairing available while a client's resolver still has a negative DNS cache.
+func pairingSite(parent context.Context) string {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, deskOrigin+"/api/desk-auth/session", nil)
+	if err == nil {
+		res, err := cloudHTTP.Do(req)
+		if err == nil {
+			defer res.Body.Close()
+			var session map[string]json.RawMessage
+			if res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 2048)).Decode(&session) == nil && session["user"] != nil {
+				return deskOrigin + "/"
+			}
+		}
+	}
+	return cloudOrigin + "/desklink/"
+}
+
+type account struct {
+	Secret, Email, ID string
+	Created           int64
+	DirectID          string `json:",omitempty"`
+}
+type profile struct {
+	sync.Mutex
+	path, token, name string
+	accounts          []account
+	a                 *admission
+	ctx               context.Context
+	cancel            context.CancelFunc
+	workers           map[string]context.CancelFunc
+	status            map[string]string
+	preferences       hostPreferences
+	logs              hostLog
+}
+
+func protect(b []byte, encrypt bool) ([]byte, error) {
+	if len(b) == 0 {
+		return nil, errors.New("empty profile")
+	}
+	in := windows.DataBlob{Size: uint32(len(b)), Data: &b[0]}
+	var out windows.DataBlob
+	var err error
+	if encrypt {
+		err = windows.CryptProtectData(&in, nil, nil, 0, nil, 1, &out)
+	} else {
+		err = windows.CryptUnprotectData(&in, nil, nil, 0, nil, 1, &out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer windows.LocalFree(windows.Handle(uintptr(unsafe.Pointer(out.Data))))
+	return bytes.Clone(unsafe.Slice(out.Data, out.Size)), nil
+}
+func (p *profile) save() error {
+	b, err := json.Marshal(p.accounts)
+	if err != nil {
+		return err
+	}
+	b, err = protect(b, true)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(p.path+".new", b, 0600); err != nil {
+		return err
+	}
+	return os.Rename(p.path+".new", p.path)
+}
+func newProfile(a *admission) (*profile, error) {
+	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	name, _ := os.Hostname()
+	p := &profile{path: filepath.Join(dir, "accounts.bin"), token: secret(32), name: name, a: a, ctx: ctx, cancel: cancel, workers: map[string]context.CancelFunc{}, status: map[string]string{}}
+	b, err := os.ReadFile(p.path)
+	if err == nil {
+		b, err = protect(b, false)
+		if err == nil {
+			err = json.Unmarshal(b, &p.accounts)
+		}
+	}
+	if err != nil && !os.IsNotExist(err) {
+		cancel()
+		return nil, err
+	}
+	if err := p.readPreferences(); err != nil {
+		cancel()
+		return nil, err
+	}
+	p.Lock()
+	p.setRunning(!p.preferences.Paused, false)
+	p.Unlock()
+	return p, nil
+}
+func verifier(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+type reply struct {
+	ID, Email, Session string
+	Offer              *offer
+	ICEServers         []webrtc.ICEServer
+	Candidates         []webrtc.ICECandidateInit
+}
+
+var cloudHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, v []*http.Request) error { return http.ErrUseLastResponse }}
+
+func request(ctx context.Context, key, action string, body any) (reply, int, error) {
+	var out reply
+	b, err := json.Marshal(body)
+	if err != nil {
+		return out, 0, err
+	}
+	r, err := http.NewRequestWithContext(ctx, "POST", cloudOrigin+"/api/desklink/"+action, bytes.NewReader(b))
+	if err != nil {
+		return out, 0, err
+	}
+	r.Header.Set("Authorization", "Device "+key)
+	r.Header.Set("Content-Type", "application/json")
+	res, err := cloudHTTP.Do(r)
+	if err != nil {
+		return out, 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return out, res.StatusCode, fmt.Errorf("cloud HTTP %d", res.StatusCode)
+	}
+	err = json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(&out)
+	return out, 200, err
+}
+func (p *profile) start(v account) {
+	ctx, cancel := context.WithCancel(p.ctx)
+	p.workers[v.Secret] = cancel
+	go p.poll(ctx, v)
+}
+func (p *profile) poll(ctx context.Context, v account) {
+	var session string
+	var end context.CancelFunc
+	defer func() {
+		if end != nil {
+			end()
+		}
+	}()
+	last := time.Now()
+	for ctx.Err() == nil {
+		if v.ID == "" && time.Now().Unix()-v.Created > 300 {
+			p.Lock()
+			p.status[v.Secret] = "등록 만료 · 삭제 후 다시 추가"
+			p.Unlock()
+			return
+		}
+		res, status, err := request(ctx, v.Secret, "poll", map[string]any{})
+		p.Lock()
+		if ctx.Err() != nil {
+			p.Unlock()
+			return
+		}
+		if err != nil {
+			p.status[v.Secret] = "서버 연결 대기"
+			if status == 404 {
+				if v.ID != "" {
+					p.status[v.Secret] = "등록 해제됨"
+				} else {
+					p.status[v.Secret] = "Google 로그인 대기"
+				}
+			}
+			if v.ID == "" && time.Now().Unix()-v.Created > 300 {
+				p.status[v.Secret] = "등록 만료 · 삭제 후 다시 추가"
+				p.Unlock()
+				return
+			}
+		} else {
+			last = time.Now()
+			p.status[v.Secret] = "온라인"
+			if v.ID != res.ID || v.Email != res.Email {
+				v.ID = res.ID
+				v.Email = res.Email
+				for i, x := range p.accounts {
+					if x.Secret == v.Secret {
+						p.accounts[i].ID = v.ID
+						p.accounts[i].Email = v.Email
+						p.accounts[i].DirectID = ""
+						break
+					}
+				}
+				if err := p.save(); err != nil {
+					p.status[v.Secret] = "계정 저장 실패"
+				}
+			}
+		}
+		p.Unlock()
+		if end != nil && ((err == nil && res.Session != session) || status == 404 || time.Since(last) > 15*time.Second) {
+			end()
+			end = nil
+			session = ""
+		}
+		if err == nil && res.Offer != nil && res.Session != session {
+			session = res.Session
+			child, finish := context.WithCancel(ctx)
+			end = finish
+			go func(ac account, sid string, req offer) { defer finish(); p.accept(child, ac, sid, req) }(v, session, *res.Offer)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2500 * time.Millisecond):
+		}
+	}
+}
+func (p *profile) accept(parent context.Context, v account, sid string, req offer) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	defer func() {
+		done, stop := context.WithTimeout(context.Background(), 4*time.Second)
+		defer stop()
+		request(done, v.Secret, "end", map[string]string{"session": sid})
+	}()
+	p.Lock()
+	direct := false
+	for _, linked := range p.accounts {
+		if linked.Secret == v.Secret && linked.ID != "" && linked.ID == v.ID && linked.Email == v.Email && linked.DirectID == linked.ID {
+			direct = true
+			break
+		}
+	}
+	p.a.Lock()
+	p.Unlock()
+	if p.a.paused || p.a.active || ctx.Err() != nil {
+		p.a.Unlock()
+		return
+	}
+	p.a.id = secret(6)
+	p.a.active = true
+	p.a.viewer = v.Email
+	p.a.stop = cancel
+	d := make(chan bool, 1)
+	if !direct {
+		p.a.decision = d
+	}
+	p.a.Unlock()
+	defer p.a.clear()
+	if !direct {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(45 * time.Second):
+			return
+		case yes := <-d:
+			if !yes {
+				return
+			}
+		}
+	}
+	p.Lock()
+	ctx = context.WithValue(ctx, qualityLimitKey{}, p.preferences.Quality)
+	ctx = context.WithValue(ctx, sessionAccessKey{}, p.preferences.Access)
+	p.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	log.Print("원격 연결 승인")
+	defer log.Print("원격 연결 종료")
+	ice := &cloudICE{servers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}}
+	if req.Trickle {
+		config, _, err := request(ctx, v.Secret, "host-config", map[string]string{"session": sid})
+		if err == nil && len(config.ICEServers) != 0 {
+			ice.servers = config.ICEServers
+		}
+		ice.exchange = func(ctx context.Context, candidates []webrtc.ICECandidateInit) ([]webrtc.ICECandidateInit, error) {
+			res, _, err := request(ctx, v.Secret, "host-ice", map[string]any{"session": sid, "candidates": candidates})
+			return res.Candidates, err
+		}
+	}
+	stream(ctx, cancel, req, ice, func(msg any) error {
+		m := msg.(map[string]any)
+		m["session"] = sid
+		_, _, err := request(ctx, v.Secret, "answer", m)
+		return err
+	})
+}
+func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.Host)
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if !net.ParseIP(host).IsLoopback() || !net.ParseIP(ip).IsLoopback() || r.Method != "POST" || !sameOrigin(r) || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+p.token)) != 1 {
+		http.Error(w, "forbidden", 403)
+		return
+	}
+	var in struct{ Action, ID string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&in) != nil {
+		http.Error(w, "invalid", 400)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	var site string
+	if in.Action == "add" {
+		site = pairingSite(r.Context())
+	}
+	p.Lock()
+	defer p.Unlock()
+	var result any = map[string]bool{"ok": true}
+	switch in.Action {
+	case "status":
+		rows := []map[string]any{}
+		for _, v := range p.accounts {
+			rows = append(rows, map[string]any{"id": verifier(v.Secret), "email": v.Email, "status": p.status[v.Secret], "registered": v.ID != "", "direct": v.ID != "" && v.DirectID == v.ID})
+		}
+		p.a.Lock()
+		result = map[string]any{"accounts": rows, "name": p.name, "pending": p.a.decision != nil, "active": p.a.active,
+			"request": p.a.id, "viewer": p.a.viewer, "running": !p.a.paused, "startup": startupEnabled(),
+			"quality": p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion}
+		p.a.Unlock()
+	case "host-start", "host-pause", "host-restart":
+		prefs := p.preferences
+		prefs.Paused = in.Action == "host-pause"
+		if err := p.savePreferences(prefs); err != nil {
+			http.Error(w, "호스트 설정을 저장할 수 없습니다.", 500)
+			return
+		}
+		p.setRunning(!prefs.Paused, in.Action == "host-restart")
+		log.Printf("호스트 상태 변경 (%s)", in.Action)
+	case "quality":
+		if in.ID != "auto" && in.ID != "balanced" && in.ID != "economy" {
+			http.Error(w, "화질 설정이 올바르지 않습니다.", 400)
+			return
+		}
+		prefs := p.preferences
+		prefs.Quality = in.ID
+		if err := p.savePreferences(prefs); err != nil {
+			http.Error(w, "화질 설정을 저장할 수 없습니다.", 500)
+			return
+		}
+	case "clipboard-access", "host-change-access":
+		if in.ID != "on" && in.ID != "off" {
+			http.Error(w, "접근 설정이 올바르지 않습니다.", 400)
+			return
+		}
+		prefs := p.preferences
+		if in.Action == "clipboard-access" {
+			prefs.Access.Clipboard = in.ID == "on"
+		} else {
+			prefs.Access.HostChanges = in.ID == "on"
+		}
+		if err := p.savePreferences(prefs); err != nil {
+			http.Error(w, "접근 설정을 저장할 수 없습니다.", 500)
+			return
+		}
+	case "startup":
+		if (in.ID != "on" && in.ID != "off") || setStartup(in.ID == "on") != nil {
+			http.Error(w, "Windows 시작 설정을 변경할 수 없습니다.", 500)
+			return
+		}
+	case "power-settings":
+		if err := openWindowsPowerSettings(); err != nil {
+			http.Error(w, "Windows 전원 설정을 열 수 없습니다.", 500)
+			return
+		}
+	case "logs":
+		result = map[string][]string{"logs": p.logs.snapshot()}
+	case "add":
+		if p.preferences.Paused {
+			http.Error(w, "호스트를 시작한 후 계정을 추가하세요.", 409)
+			return
+		}
+		if len(p.accounts) >= 16 {
+			http.Error(w, "최대 16개 계정을 등록할 수 있습니다.", 400)
+			return
+		}
+		v := account{Secret: secret(32), Created: time.Now().Unix()}
+		p.accounts = append(p.accounts, v)
+		if p.save() != nil {
+			p.accounts = p.accounts[:len(p.accounts)-1]
+			http.Error(w, "계정 저장 실패", 500)
+			return
+		}
+		p.start(v)
+		result = map[string]string{"url": site + "#" + url.Values{"link": {verifier(v.Secret)}, "name": {p.name}}.Encode()}
+	case "enable-direct", "disable-direct":
+		for i := range p.accounts {
+			v := &p.accounts[i]
+			if verifier(v.Secret) != in.ID || v.ID == "" || v.Email == "" {
+				continue
+			}
+			previous := v.DirectID
+			v.DirectID = ""
+			if in.Action == "enable-direct" {
+				v.DirectID = v.ID
+			}
+			if err := p.save(); err != nil {
+				v.DirectID = previous
+				http.Error(w, "계정 설정을 저장하지 못했습니다.", 500)
+				return
+			}
+			json.NewEncoder(w).Encode(result)
+			return
+		}
+		http.Error(w, "등록된 계정을 찾을 수 없습니다.", 404)
+		return
+	case "remove":
+		for i, v := range p.accounts {
+			if verifier(v.Secret) == in.ID {
+				if v.ID != "" {
+					_, code, err := request(r.Context(), v.Secret, "unlink", map[string]any{})
+					if err != nil && code != 404 {
+						http.Error(w, "서버 등록 해제 실패", 502)
+						return
+					}
+				}
+				if stop := p.workers[v.Secret]; stop != nil {
+					stop()
+				}
+				delete(p.workers, v.Secret)
+				delete(p.status, v.Secret)
+				p.accounts = append(p.accounts[:i], p.accounts[i+1:]...)
+				if p.save() != nil {
+					http.Error(w, "저장 실패", 500)
+					return
+				}
+				break
+			}
+		}
+	case "allow", "deny":
+		p.a.command(in.Action + " " + in.ID)
+	case "stop":
+		p.a.command("stop")
+	case "quit":
+		p.a.command("stop")
+		p.cancel()
+	default:
+		http.Error(w, "invalid action", 400)
+		return
+	}
+	json.NewEncoder(w).Encode(result)
+}

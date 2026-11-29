@@ -1,0 +1,295 @@
+#ifdef _WIN32_WINNT
+#undef _WIN32_WINNT
+#endif
+#define _WIN32_WINNT 0x0A00
+#define WINVER 0x0A00
+#define NTDDI_VERSION 0x0A00000C
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <dxgi.h>
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+
+// This process inherits a private stdin pipe from the approved session.
+struct Event {
+  uint8_t version, op, flags, reserved;
+  uint32_t seq;
+  int32_t x, y;
+};
+static_assert(sizeof(Event) == 16);
+class TouchScreen {
+  std::array<POINTER_TOUCH_INFO, 10> slots{};
+  bool initialized = false;
+  bool frame() {
+    std::array<POINTER_TOUCH_INFO, 10> contacts{};
+    UINT count = 0;
+    for (const auto &s : slots)
+      if (s.pointerInfo.pointerFlags)
+        contacts[count++] = s;
+    if (!count)
+      return true;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      if (InjectTouchInput(count, contacts.data()))
+        return true;
+      if (GetLastError() != ERROR_NOT_READY)
+        break;
+      Sleep(1);
+    }
+    return false;
+  }
+  static constexpr DWORD moving =
+      POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE;
+
+public:
+  void release() {
+    for (auto &s : slots)
+      if (s.pointerInfo.pointerFlags)
+        s.pointerInfo.pointerFlags = POINTER_FLAG_UP | POINTER_FLAG_CANCELED;
+    frame();
+    slots = {};
+  }
+  bool event(const Event &e, const RECT &r) {
+    unsigned id = e.flags >> 2, phase = e.flags & 3;
+    if (id >= slots.size() || phase > 2)
+      return true;
+    auto &s = slots[id];
+    if ((phase == 0) != (s.pointerInfo.pointerFlags == 0))
+      return true;
+    if (!initialized) {
+      if (!InitializeTouchInjection(UINT(slots.size()), TOUCH_FEEDBACK_DEFAULT))
+        return false;
+      initialized = true;
+    }
+    POINT point{
+        r.left + MulDiv(std::clamp(e.x, 0, 65535), r.right - r.left - 1, 65535),
+        r.top + MulDiv(std::clamp(e.y, 0, 65535), r.bottom - r.top - 1, 65535)};
+    bool moved = point.x != s.pointerInfo.ptPixelLocation.x ||
+                 point.y != s.pointerInfo.ptPixelLocation.y;
+    s.pointerInfo.pointerType = PT_TOUCH;
+    s.pointerInfo.pointerId = id + 1;
+    s.pointerInfo.ptPixelLocation = point;
+    s.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE;
+    s.rcContact = {point.x - 2, point.y - 2, point.x + 2, point.y + 2};
+    s.pressure = 512;
+    if (phase == 2 && moved) {
+      s.pointerInfo.pointerFlags = moving;
+      if (!frame())
+        return false;
+    }
+    s.pointerInfo.pointerFlags =
+        phase == 0
+            ? POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
+        : phase == 1 ? moving
+                     : POINTER_FLAG_UP;
+    if (!frame())
+      return false;
+    s.pointerInfo.pointerFlags = phase == 2 ? 0 : moving;
+    return true;
+  }
+};
+static bool emit(INPUT in) { return SendInput(1, &in, sizeof(in)) == 1; }
+static bool mouse(DWORD flag, LONG x = 0, LONG y = 0, DWORD data = 0) {
+  INPUT in{};
+  in.type = INPUT_MOUSE;
+  in.mi = {x, y, data, flag, 0, 0};
+  return emit(in);
+}
+static bool key(unsigned scan, bool down) {
+  INPUT in{};
+  in.type = INPUT_KEYBOARD;
+  in.ki.wScan = scan & 255;
+  in.ki.dwFlags = KEYEVENTF_SCANCODE |
+                  ((scan & 256) ? KEYEVENTF_EXTENDEDKEY : 0) |
+                  (down ? 0 : KEYEVENTF_KEYUP);
+  return emit(in);
+}
+static bool bounds(RECT &rect, HMONITOR &monitor) {
+  monitor=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO info{};info.cbSize=sizeof(info);
+  if(!GetMonitorInfoW(monitor,&info))return false;
+  rect=info.rcMonitor;
+  return true;
+}
+int captureAudio();
+int muteAudio();
+int clipboard(bool writing);
+int privacyScreen();
+int gamepad();
+int listDisplays();
+int restoreDisplayMode(const char*,const char*,const char*);
+int virtualCount(const char *);
+int main(int argc, char **argv) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  _setmode(_fileno(stdin), _O_BINARY);
+  if(argc==5 && !std::strcmp(argv[1],"--restore-mode"))return restoreDisplayMode(argv[2],argv[3],argv[4]);
+  if (argc == 2 && !std::strcmp(argv[1], "--outputs"))
+    return listDisplays();
+  if (argc == 2 && !std::strcmp(argv[1], "--vdd-status"))
+    return virtualCount(nullptr);
+  if (argc == 3 && !std::strcmp(argv[1], "--vdd-count"))
+    return virtualCount(argv[2]);
+  if (argc == 2 && !std::strcmp(argv[1], "--gamepad"))
+    return gamepad();
+  if (argc == 2 && !std::strcmp(argv[1], "--clipboard-get")) {
+    _setmode(_fileno(stdout), _O_BINARY);
+    return clipboard(false);
+  }
+  if (argc == 2 && !std::strcmp(argv[1], "--clipboard-set"))
+    return clipboard(true);
+  if (argc == 2 && !std::strcmp(argv[1], "--privacy"))
+    return privacyScreen();
+  if (argc == 2 && !std::strcmp(argv[1], "--mute"))
+    return muteAudio();
+  if (argc == 2 && std::strcmp(argv[1], "--audio") == 0) {
+    _setmode(_fileno(stdout), _O_BINARY);
+    return captureAudio();
+  }
+  RECT r{};
+  HMONITOR monitor{};
+  if (!bounds(r, monitor))
+    return 2;
+  if (argc == 2 && std::strcmp(argv[1], "--monitor") == 0) {
+    std::printf(
+        "%llu %ld %ld\n",
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(monitor)),
+        r.right - r.left, r.bottom - r.top);
+    return 0;
+  }
+  int left = GetSystemMetrics(SM_XVIRTUALSCREEN),
+      top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  int width = GetSystemMetrics(SM_CXVIRTUALSCREEN),
+      height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (width <= 1 || height <= 1)
+    return 2;
+  SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED |
+                          ES_SYSTEM_REQUIRED);
+  std::array<bool, 512> keys{};
+  std::array<bool, 3> buttons{};
+  TouchScreen touch;
+  bool touchConfirmed=false;
+  bool lockAtEnd = false;
+  const DWORD down[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
+                        MOUSEEVENTF_RIGHTDOWN};
+  const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
+                      MOUSEEVENTF_RIGHTUP};
+  auto release = [&] {
+    touch.release();
+    for (unsigned i = 0; i < keys.size(); ++i)
+      if (keys[i] && key(i, false))
+        keys[i] = false;
+    for (unsigned i = 0; i < buttons.size(); ++i)
+      if (buttons[i] && mouse(up[i]))
+        buttons[i] = false;
+  };
+  Event e{};
+  uint32_t position = 0;
+  while (fread(&e, 1, sizeof(e), stdin) == sizeof(e)) {
+    if (e.version != 1)
+      break;
+    if (e.op == 12) {
+      release();
+      const uint64_t handle = uint32_t(e.x) | (uint64_t(uint32_t(e.y)) << 32);
+      monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(handle));
+      continue;
+    }
+    if (e.op == 1 || e.op == 2 || e.op == 8) {
+      MONITORINFO info{};
+      info.cbSize = sizeof(info);
+      if (!GetMonitorInfoW(monitor, &info)) {
+        release();
+        continue;
+      }
+      r = info.rcMonitor;
+      left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+      if (width <= 1 || height <= 1)
+        continue;
+    }
+    if (e.op == 2 || (e.op == 1 && e.seq >= position)) {
+      position = std::max(position, e.seq);
+      auto axis = [](int n, int lo, int len, int origin, int total) {
+        double pixel = lo + std::clamp(n, 0, 65535) * (len - 1) / 65535.0;
+        return static_cast<LONG>((pixel - origin) * 65535 / (total - 1) + 0.5);
+      };
+      if (!mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE |
+                     MOUSEEVENTF_VIRTUALDESK,
+                 axis(e.x, r.left, r.right - r.left, left, width),
+                 axis(e.y, r.top, r.bottom - r.top, top, height)))
+        break;
+    }
+    if (e.op == 10) {
+      lockAtEnd = e.x == 1;
+    } else if (e.op == 11) {
+      if (e.x == 0)
+        LockWorkStation();
+      else if (e.x == 1 || e.x == 2) {
+        wchar_t path[MAX_PATH]{};
+        if (GetSystemDirectoryW(path, MAX_PATH) &&
+            wcscat_s(path, L"\\shutdown.exe") == 0) {
+          wchar_t restart[] = L"shutdown.exe /r /t 0",
+                  shutdown[] = L"shutdown.exe /s /t 0";
+          STARTUPINFOW si{};
+          si.cb = sizeof(si);
+          PROCESS_INFORMATION pi{};
+          if (CreateProcessW(path, e.x == 1 ? restart : shutdown, nullptr,
+                             nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                             &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+          }
+        }
+      }
+    } else if (e.op == 8) {
+      if (!touch.event(e, r)) {
+        puts("touch-error");fflush(stdout);touch.release();touchConfirmed=false;
+      } else if(!touchConfirmed && (e.flags&3)==0) {
+        puts("touch-injected");fflush(stdout);touchConfirmed=true;
+      }
+    } else if (e.op == 9 && e.x >= 0 && e.x <= 0xffff) {
+      INPUT in{};
+      in.type = INPUT_KEYBOARD;
+      in.ki.wScan = static_cast<WORD>(e.x);
+      in.ki.dwFlags = KEYEVENTF_UNICODE;
+      if (!emit(in))
+        break;
+      in.ki.dwFlags |= KEYEVENTF_KEYUP;
+      if (!emit(in))
+        break;
+    } else if (e.op == 6) {
+      if (!mouse(MOUSEEVENTF_MOVE, std::clamp(e.x, -2048, 2048),
+                 std::clamp(e.y, -2048, 2048)))
+        break;
+    } else if (e.op == 2 || e.op == 7) {
+      unsigned b = e.flags >> 1;
+      bool pressed = e.flags & 1;
+      if (b < 3 && buttons[b] != pressed) {
+        if (!mouse(pressed ? down[b] : up[b]))
+          break;
+        buttons[b] = pressed;
+      }
+    } else if (e.op == 3 && e.x > 0 && e.x < 512) {
+      bool pressed = e.flags & 1;
+      if (keys[e.x] != pressed) {
+        if (!key(e.x, pressed))
+          break;
+        keys[e.x] = pressed;
+      }
+    } else if (e.op == 4) {
+      if (!mouse(MOUSEEVENTF_WHEEL, 0, 0, std::clamp(e.y, -1200, 1200)))
+        break;
+    } else if (e.op == 5)
+      release();
+  }
+  release();
+  if (lockAtEnd)
+    LockWorkStation();
+  return 0;
+}

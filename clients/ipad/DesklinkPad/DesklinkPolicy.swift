@@ -1,0 +1,104 @@
+import Foundation
+import Security
+
+struct DesklinkOrigin: Equatable {
+    let host: String
+    let port: Int
+
+    init?(_ components: URLComponents) {
+        guard components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil,
+              (1...65535).contains(components.port ?? 443) else { return nil }
+        self.host = host
+        port = components.port ?? 443
+    }
+
+    func owns(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return DesklinkOrigin(components) == self
+    }
+}
+
+enum DesklinkPolicy {
+    static let home = URL(string: "https://desk.junhyuk.site/")!
+    static let portal = URL(string: "https://word.junhyuk.site/desklink-auth/")!
+    static let callbackScheme = "desklink-ipad-auth"
+    static let homeOrigin = DesklinkOrigin(URLComponents(url: home, resolvingAgainstBaseURL: false)!)!
+    static let portalOrigin = DesklinkOrigin(URLComponents(url: portal, resolvingAgainstBaseURL: false)!)!
+
+    static func directAddress(_ input: String) -> URL? {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: address),
+              DesklinkOrigin(components) != nil,
+              components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
+              components.query == nil, components.fragment == nil else { return nil }
+        components.percentEncodedPath = "/"
+        return components.url
+    }
+
+    static func token(_ value: String?) -> Bool {
+        guard let bytes = value?.utf8, bytes.count == 43 else { return false }
+        return bytes.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) ||
+            (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    static func randomState() -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = bytes.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
+        }
+        guard status == errSecSuccess else { return nil }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func loginURL(from url: URL, state: String) -> URL? {
+        guard portalOrigin.owns(url), url.path == portal.path, token(state),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.fragment == nil, let items = components.queryItems,
+              let values = query(items, allowed: ["challenge", "switch"]),
+              token(values["challenge"]), values["switch"] == nil || values["switch"] == "1"
+        else { return nil }
+        components.queryItems = items + [URLQueryItem(name: "ipad", value: state)]
+        return components.url
+    }
+
+    static func exchangeURL(from url: URL, expectedState: String) -> URL? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == callbackScheme, components.host == "callback",
+              components.user == nil, components.password == nil, components.port == nil,
+              components.path.isEmpty, components.fragment == nil,
+              let items = components.queryItems,
+              let values = query(items, allowed: ["code", "state"]),
+              let code = values["code"], token(code), token(expectedState),
+              values["state"] == expectedState else { return nil }
+        var exchange = URLComponents(url: home, resolvingAgainstBaseURL: false)!
+        exchange.queryItems = [URLQueryItem(name: "code", value: code)]
+        return exchange.url
+    }
+
+    private static func query(_ items: [URLQueryItem], allowed: Set<String>) -> [String: String]? {
+        var values: [String: String] = [:]
+        for item in items {
+            guard allowed.contains(item.name), values[item.name] == nil,
+                  let value = item.value, !value.isEmpty else { return nil }
+            values[item.name] = value
+        }
+        return values
+    }
+
+    static func allowsExternalLink(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let origin = DesklinkOrigin(components), origin.port == 443,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else { return false }
+        return (origin.host == "myaccount.google.com" && components.path == "/") ||
+            (origin == homeOrigin && components.path == "/") ||
+            (origin == homeOrigin && ["/Desklink-Windows.zip", "/desklink-downloads/Desklink.apk"].contains(components.path)) ||
+            (origin == portalOrigin && ["/desklink/", "/desklink/Desklink-Windows.zip"].contains(components.path))
+    }
+}

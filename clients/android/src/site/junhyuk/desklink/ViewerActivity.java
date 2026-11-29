@@ -1,0 +1,355 @@
+package site.junhyuk.desklink;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.util.Collections;
+import org.json.JSONObject;
+
+public final class ViewerActivity extends Activity {
+    private static final String SERVICE = "https://desk.junhyuk.site";
+    private static final String APP_PATH = "/app-android/";
+    private static final String URL_TOKEN = "[A-Za-z0-9_-]{43}";
+    private static final int DARK = Color.rgb(11, 15, 23);
+    private static final int LIGHT = Color.rgb(245, 247, 251);
+    private FrameLayout stage;
+    private WebView viewer;
+    private View fullscreen;
+    private WebChromeClient.CustomViewCallback exitFullscreen;
+    private String pendingState;
+    private boolean dashboard;
+    private boolean connected;
+    private String theme = "dark";
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        stage = new FrameLayout(this);
+        setContentView(stage);
+        stage.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                int base = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+                android.graphics.Insets edges = insets.getInsets(base);
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(edges.left, edges.top, edges.right, Math.max(edges.bottom, ime.bottom));
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        showDashboard("");
+    }
+
+    private boolean systemLight() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            != Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void bars() {
+        boolean light = "light".equals(theme) || ("system".equals(theme) && systemLight());
+        boolean immersive = connected || fullscreen != null;
+        stage.setBackgroundColor(immersive ? DARK : light ? LIGHT : DARK);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller == null) return;
+            int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(light && !immersive ? appearance : 0, appearance);
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (immersive) controller.hide(WindowInsets.Type.systemBars());
+            else controller.show(WindowInsets.Type.systemBars());
+        } else {
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (immersive) flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            else if (light) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            stage.setSystemUiVisibility(flags);
+        }
+        stage.requestApplyInsets();
+    }
+
+    private void openBrowser(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException error) {
+            feedback("주소를 열 수 있는 브라우저가 없습니다.");
+        }
+    }
+
+    private void feedback(String message) {
+        if (viewer != null) viewer.evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:feedback',{detail:" +
+            JSONObject.quote(message) + "}))", null);
+    }
+
+    private void pushSystemTheme() {
+        if (viewer != null) viewer.evaluateJavascript("document.documentElement.dataset.androidScheme='" +
+            (systemLight() ? "light" : "dark") + "'", null);
+    }
+
+    private void showDashboard(String message) {
+        pendingState = null;
+        open(Uri.parse(SERVICE + APP_PATH), true, message);
+    }
+
+    private static boolean sameOrigin(Uri one, Uri two) {
+        return one.getScheme().equalsIgnoreCase(two.getScheme()) &&
+            one.getEncodedAuthority().equalsIgnoreCase(two.getEncodedAuthority());
+    }
+
+    private static boolean allowedPage(Uri origin, boolean home, Uri url) {
+        return sameOrigin(origin, url) && (home ? APP_PATH : "/").equals(url.getEncodedPath());
+    }
+
+    private void direct(String address) {
+        if (address == null) return;
+        URI url;
+        try {
+            url = URI.create(address.trim());
+            boolean loopback = "127.0.0.1".equals(url.getHost()) || "localhost".equalsIgnoreCase(url.getHost());
+            boolean secure = "https".equalsIgnoreCase(url.getScheme());
+            if (url.getHost() == null || url.getUserInfo() != null || url.getQuery() != null ||
+                url.getFragment() != null || url.getPort() > 65535 || url.getPort() == 0 ||
+                !(url.getPath().isEmpty() || url.getPath().equals("/")) ||
+                !(secure || (loopback && "http".equalsIgnoreCase(url.getScheme())))) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException error) {
+            feedback("신뢰하는 HTTPS 호스트 주소를 입력하세요. USB 로컬 연결은 HTTP를 사용할 수 있습니다.");
+            return;
+        }
+        Uri origin = Uri.parse(url.resolve("/").toString());
+        if (sameOrigin(Uri.parse(SERVICE), origin)) return;
+        pendingState = null;
+        getPreferences(MODE_PRIVATE).edit().putString("host", origin.toString()).apply();
+        open(origin, false, "");
+    }
+
+    private WebResourceResponse bundledResource(Uri uri) {
+        String path = uri.getEncodedPath();
+        if (path == null) return null;
+        String file;
+        String mime;
+        if (APP_PATH.equals(path)) {
+            file = "index.html";
+            mime = "text/html";
+        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css)")) {
+            file = path.substring(APP_PATH.length());
+            mime = file.endsWith(".css") ? "text/css" : "text/javascript";
+        } else {
+            return null;
+        }
+        try {
+            return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap(
+                "Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; " +
+                    "img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'"),
+                getAssets().open("web/" + file));
+        } catch (IOException error) {
+            return new WebResourceResponse(mime, "UTF-8", 404, "Not found", null, null);
+        }
+    }
+
+    private void open(Uri origin, boolean home, String message) {
+        closeViewer();
+        dashboard = home;
+        viewer = new WebView(this);
+        viewer.setBackgroundColor(DARK);
+        viewer.getSettings().setJavaScriptEnabled(true);
+        viewer.getSettings().setDomStorageEnabled(true);
+        viewer.getSettings().setAllowFileAccess(false);
+        viewer.getSettings().setAllowContentAccess(false);
+        viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() + " DesklinkAndroid/1.0");
+        viewer.setWebViewClient(new WebViewClient() {
+            private boolean notified;
+            private boolean committed;
+
+            private boolean trusted(WebView view) {
+                String location = view.getUrl();
+                return viewer == view && committed && location != null && allowedPage(origin, home, Uri.parse(location));
+            }
+
+            private void blockUnexpectedPage(WebView view, String url) {
+                committed = false;
+                if (viewer != view || allowedPage(origin, home, Uri.parse(url))) return;
+                view.stopLoading();
+                view.post(() -> {
+                    if (viewer == view) showDashboard("허용된 호스트 주소를 벗어난 페이지 이동을 차단했습니다.");
+                });
+            }
+
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (request.isForMainFrame() &&
+                    (!"GET".equals(request.getMethod()) || !allowedPage(origin, home, url))) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
+                        Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+                }
+                if (home && sameOrigin(origin, url) && "GET".equals(request.getMethod()))
+                    return bundledResource(url);
+                return null;
+            }
+
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!request.isForMainFrame()) return false;
+                Uri uri = request.getUrl();
+                if ("desklink-app".equals(uri.getScheme())) {
+                    if (!trusted(view)) return true;
+                    String action = uri.getHost();
+                    if ("theme".equals(action)) {
+                        String value = uri.getQueryParameter("value");
+                        if ("dark".equals(value) || "light".equals(value) || "system".equals(value)) theme = value;
+                        bars();
+                    } else if ("session".equals(action)) {
+                        connected = "open".equals(uri.getQueryParameter("value"));
+                        if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        bars();
+                    } else if (home && "direct".equals(action)) {
+                        view.post(() -> direct(uri.getQueryParameter("address")));
+                    }
+                    return true;
+                }
+                if (sameOrigin(origin, uri)) {
+                    return !allowedPage(origin, home, uri);
+                }
+                if (home && trusted(view) && "https".equals(uri.getScheme()) && "word.junhyuk.site".equals(uri.getEncodedAuthority())
+                    && "/desklink-auth/".equals(uri.getEncodedPath())) {
+                    String challenge = uri.getQueryParameter("challenge");
+                    String state = uri.getQueryParameter("android");
+                    if (challenge != null && state != null && challenge.matches(URL_TOKEN) && state.matches(URL_TOKEN)) {
+                        pendingState = state;
+                        openBrowser(uri);
+                    }
+                    return true;
+                }
+                if (trusted(view) && request.hasGesture() && "https".equals(uri.getScheme())) openBrowser(uri);
+                return true;
+            }
+
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                blockUnexpectedPage(view, url);
+            }
+
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (allowedPage(origin, home, Uri.parse(url))) committed = true;
+                else blockUnexpectedPage(view, url);
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (!trusted(view) || !allowedPage(origin, home, Uri.parse(url))) return;
+                pushSystemTheme();
+                view.evaluateJavascript("document.documentElement.dataset.theme", value -> {
+                    if (!trusted(view)) return;
+                    if ("\"dark\"".equals(value) || "\"light\"".equals(value) || "\"system\"".equals(value)) {
+                        theme = value.substring(1, value.length() - 1);
+                        bars();
+                    }
+                });
+                if (home && !notified) {
+                    notified = true;
+                    String stored = getPreferences(MODE_PRIVATE).getString("host", "");
+                    view.evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:host-address',{detail:" +
+                        JSONObject.quote(stored) + "}))", null);
+                    if (!message.isEmpty()) feedback(message);
+                }
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame() && !home) view.post(() -> {
+                    if (viewer == view) showDashboard("호스트에 연결할 수 없습니다. 주소와 네트워크 연결을 확인하세요.");
+                });
+            }
+        });
+        viewer.setWebChromeClient(new WebChromeClient() {
+            @Override public void onShowCustomView(View content, CustomViewCallback callback) {
+                if (fullscreen != null) { callback.onCustomViewHidden(); return; }
+                fullscreen = content;
+                exitFullscreen = callback;
+                stage.addView(content);
+                bars();
+            }
+
+            @Override public void onHideCustomView() { leaveFullscreen(); }
+        });
+        stage.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        bars();
+        viewer.loadUrl(origin.toString());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        Uri uri = intent.getData();
+        if (uri == null || !dashboard || viewer == null || pendingState == null ||
+            !"desklink-auth".equals(uri.getScheme()) || !"callback".equals(uri.getEncodedAuthority()) ||
+            (uri.getPath() != null && !uri.getPath().isEmpty()) || uri.getFragment() != null) return;
+        String code = uri.getQueryParameter("code");
+        String state = uri.getQueryParameter("state");
+        if (!pendingState.equals(state) || code == null || !code.matches(URL_TOKEN)) return;
+        pendingState = null;
+        viewer.loadUrl(SERVICE + APP_PATH + "?code=" + code + "&state=" + state);
+    }
+
+    private void leaveFullscreen() {
+        if (fullscreen == null) return;
+        stage.removeView(fullscreen);
+        fullscreen = null;
+        exitFullscreen.onCustomViewHidden();
+        exitFullscreen = null;
+        bars();
+    }
+
+    private void closeViewer() {
+        leaveFullscreen();
+        connected = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (viewer == null) return;
+        stage.removeView(viewer);
+        viewer.destroy();
+        viewer = null;
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        pushSystemTheme();
+        bars();
+    }
+
+    @Override public void onBackPressed() {
+        if (viewer == null) { super.onBackPressed(); return; }
+        viewer.evaluateJavascript("window.dispatchEvent(new Event('desklink:back',{cancelable:true}))", handled -> {
+            if ("false".equals(handled)) return;
+            if (fullscreen != null) leaveFullscreen();
+            else if (!dashboard) showDashboard("");
+            else if (!connected) super.onBackPressed();
+        });
+    }
+
+    @Override protected void onDestroy() {
+        closeViewer();
+        super.onDestroy();
+    }
+}

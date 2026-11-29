@@ -1,0 +1,250 @@
+.stage,
+.stage:fullscreen {
+  display: block;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  background: #080a0d;
+  isolation: isolate;
+}
+.stage video,
+.stage:fullscreen video {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  object-fit: contain;
+  outline: none;
+}
+.stage.rotated video {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100dvh;
+  height: 100vw;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+.menuBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+.connectStatus {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: #eef2fa;
+  background: #20252ee8;
+  padding: 12px 18px;
+  border-radius: 12px;
+  pointer-events: none;
+}
+.menuBall {
+  position: absolute;
+  z-index: 4;
+  right: max(8px, env(safe-area-inset-right));
+  top: 38%;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #252b37d9;
+  border: 1px solid #ffffff58;
+  box-shadow: 0 2px 8px #0005;
+  color: #f4f6fa;
+}
+.menuBall i {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+  box-shadow:
+    9px 0,
+    0 9px,
+    9px 9px;
+  transform: translate(-4.5px, -4.5px);
+}
+.menuBall[aria-expanded="true"] {
+  background: #2769d9;
+}
+.stage .sessionDrawer {
+  --card: #252b34;
+  --ink: #f3f5fa;
+  --muted: #bec6d4;
+  --line: #ffffff25;
+  --accent: #326ed6;
+  color-scheme: dark;
+  position: absolute;
+  z-index: 3;
+  inset: auto max(60px, calc(env(safe-area-inset-right) + 58px)) auto auto;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(340px, calc(100% - 70px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  background: #20252ef7;
+  color: var(--ink);
+  border: 1px solid #ffffff26;
+  border-radius: 16px;
+  font-size: 14px;
+  scrollbar-width: thin;
+}
+.drawerTitle {
+  font-size: 12px;
+  color: #bec6d4;
+  margin-bottom: 12px;
+}
+.drawerTitle h2 {
+  color: #fff;
+  font-size: 17px;
+  margin-bottom: 3px;
+}
+.drawerTitle button {
+  color: #d4dae5;
+}
+.quickActions,
+.segments,
+.shortcutRow {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+.quickActions button,
+.shortcutRow button,
+.segments button,
+.sessionDrawer > button,
+.textSender button {
+  background: #394150;
+  color: #f6f8ff;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.quickActions button {
+  flex: 1;
+  min-width: 46px;
+  padding: 8px 3px;
+}
+.quickActions b {
+  display: block;
+  font-size: 22px;
+  line-height: 24px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.segments {
+  padding: 3px;
+  background: #151a22;
+  border-radius: 9px;
+}
+.segments button {
+  flex: 1;
+  background: transparent;
+}
+.sessionDrawer button[aria-pressed="true"] {
+  background: #3169c7;
+  color: white;
+}
+.stage .sessionDrawer details {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  max-height: none;
+}
+.sessionDrawer summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.sessionDrawer .controls {
+  padding: 8px 0;
+  background: transparent;
+  color: #dce7fa;
+}
+.textSender {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+.textSender input {
+  min-width: 0;
+}
+.lockToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.lockToggle input {
+  width: 18px;
+  height: 18px;
+}
+.gameKey {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  user-select: none;
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border-radius: 50%;
+  border: 1px solid #fff9;
+  background: #222c40;
+  color: white;
+  font-size: 13px;
+}
+.gameKey:active {
+  background: #326bd0;
+}
+.padOverlay button {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  background: #253449ba;
+  border: 1px solid #ffffff80;
+  color: white;
+  padding: 4px;
+}
+.padOverlay .analog {
+  position: absolute;
+  bottom: 9%;
+  width: clamp(60px, 13vmin, 110px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.stick0 {
+  left: 6%;
+}
+.stick1 {
+  right: 6%;
+}
+.padButtons {
+  position: absolute;
+  right: 3%;
+  bottom: 31%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(28px, 1fr));
+  max-width: 42%;
+  gap: 3px;
+}
+.virtualMouse {
+  position: absolute;
+  left: max(10px, env(safe-area-inset-left));
+  bottom: 8%;
+  display: flex;
+  gap: 3px;
+}
+.virtualMouse button {
+  touch-action: none;
+  background: #2b3442d9;
+  border: 1px solid #ffffff50;
+  color: white;
+  min-width: 38px;
+}

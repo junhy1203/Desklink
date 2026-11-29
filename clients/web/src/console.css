@@ -1,0 +1,99 @@
+.headerContext {
+  margin-inline-start: 8px;
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 16px;
+  color: var(--muted);
+  font-size: 14px;
+  letter-spacing: normal;
+  font-weight: 500;
+}
+.connectStatus { display: grid; gap: 12px; width: min(320px, 88%); text-align: center; pointer-events: auto; }
+.connectStatus b { font-size: 18px; overflow-wrap: anywhere; }
+.connectStatus button { background: #394552; color: #fff; }
+.libraryMain, .hostMain { max-width: 1080px; }
+.libraryMain .workbench { display: block; }
+.workbench .preferences { max-width: 680px; }
+.inventory > p:first-child a, .installer {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.pageNav, .toolNav, .profilePicker { display: flex; gap: 4px; }
+.pageNav {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 24px;
+}
+.pageNav button, .toolNav button {
+  min-height: 44px;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 0;
+  padding: 8px 12px;
+  border-bottom: 3px solid transparent;
+}
+.pageNav button[aria-current], .toolNav button[aria-current] {
+  color: var(--ink);
+  border-bottom-color: currentColor;
+}
+.profilePicker { flex-wrap: wrap; margin-top: 16px; }
+.profilePicker button {
+  padding: 8px 12px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  min-height: 40px;
+}
+.profilePicker button[aria-pressed=true] { border-color: currentColor; }
+.hostGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 16px;
+}
+.hostGrid .panel { width: 100%; margin: 0; padding: 24px; }
+.hostGrid .accountbar { margin: 0; }
+.hostGrid .panel .accountbar { padding-block: 12px; border-bottom: 1px solid var(--line); }
+.hostGrid input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; }
+.hostGrid > .accountbar { grid-column: 1 / -1; max-width: none; }
+.stage .sessionDrawer {
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100% - 72px));
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  padding: 0;
+  background: #202730;
+}
+.sessionDrawer .drawerTitle { padding: 12px 16px 0; margin: 0; }
+.sessionDrawer .drawerTitle button { min-height: 40px; }
+.toolNav { flex: none; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.toolNav button { flex: 1; font-size: 13px; white-space: nowrap; padding-inline: 4px; }
+.toolNav button[aria-current] { color: #99dbcf; }
+.toolBody {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 16px 16px;
+  scrollbar-width: thin;
+}
+.toolBody section > button { background: #3c4b58; }
+.toolBody .controls { display: grid; grid-template-columns: 1fr 1fr; }
+.toolBody .controls span { color: var(--ink); font-variant-numeric: tabular-nums; }
+.toolBody .shortcutRow button, .toolBody .segments button, .toolBody summary { min-height: 40px; }
+.toolBody summary { align-content: center; }
+.sessionDrawer > [role=alert] { margin: 0; padding: 12px 16px; color: #ffe2ba; }
+.settingsGrid label:has(> input[type=checkbox]) { flex-direction: row; align-items: center; }
+@media (max-width: 640px) {
+  .hostGrid { grid-template-columns: minmax(0, 1fr); }
+  .hostSession { grid-row: 1; }
+  .stage .sessionDrawer {
+    width: calc(100% - 16px);
+    right: 8px;
+    top: auto;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    max-height: min(80dvh, 640px);
+    transform: none;
+    z-index: 5;
+  }
+}

@@ -1,0 +1,72 @@
+.hostShell {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: clamp(166px, 16vw, 240px) minmax(0, 1fr);
+}
+.hostSidebar {
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  padding: 20px 12px;
+}
+.hostSidebar .deskBrand { margin: 0 8px 24px; }
+.hostSidebar nav button { gap: 8px; padding-inline: 10px; white-space: nowrap; font-size: 14px; }
+.hostSidebar nav button svg { flex: none; }
+.hostWorkspace { width: 100%; max-width: 1520px; padding: 0 clamp(14px, 2vw, 28px) 24px; min-width: 0; }
+.hostTop { background: transparent; border: 0; min-height: 83px; justify-content: space-between; padding: 16px 0; gap: 12px; }
+.hostTop p { margin: 4px 0 0; font-size: 14px; font-weight: 450; letter-spacing: normal; }
+.hostTop > span { border-radius: 18px; padding: 7px 10px; background: var(--surface); }
+.hostColumns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(250px, 1fr); align-items: start; gap: 16px; }
+.hostStack { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.hostSingle { max-width: 760px; }
+.hostShell .deskCardHeading { margin-bottom: 10px; }
+.hostShell .deskCardHeading > svg { color: var(--accent); flex: none; }
+.hostShell .deskCard p { margin: 8px 0; font-size: 14px; }
+.hostIdentity, .hostMachine, .hostAccountIdentity, .hostSessionRow, .hostToggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.hostMachine, .hostAccountIdentity { justify-content: flex-start; }
+.hostIdentity strong { font-size: 18px; overflow-wrap: anywhere; }
+.hostIdentity small, .hostAccount small, .hostToggle small { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+.hostIdentity > div:last-child { flex: none; }
+.hostPrimaryActions, .hostButtonRow { display: flex; gap: 8px; flex-wrap: wrap; }
+.hostPrimaryActions > * { flex: 1 1 auto; min-height: 46px; }
+.hostAccount { min-width: 0; padding: 10px 0; border-top: 1px solid var(--line); }
+.hostAccountIdentity strong, .hostSessionRow strong { overflow-wrap: anywhere; }
+.hostAccountIdentity .deskAvatar { width: 32px; height: 32px; }
+.hostAccount > .deskButton { margin-top: 6px; }
+.hostSettings .hostToggle, .hostAccount .hostToggle { padding: 10px 0; border-top: 1px solid var(--line); }
+.hostToggle > input[type=checkbox] {
+  appearance: none;
+  flex: none;
+  display: grid;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.hostToggle > input[type=checkbox]::before { content: ""; width: 17px; height: 17px; border-radius: 50%; background: #f1f5f9; box-shadow: 0 1px 3px #0006; transition: transform var(--motion); }
+.hostToggle > input:checked { background: var(--accent); }
+.hostToggle > input:checked::before { transform: translateX(18px); }
+.hostToggle > input:disabled { opacity: .55; }
+.hostBadge { border-radius: 12px; color: var(--muted); background: var(--surface); font-size: 12px; padding: 4px 8px; }
+.hostBadge.active { color: var(--online); }
+.hostDanger { color: var(--danger); }
+.hostLogs { padding: 10px; max-height: 44vh; overflow: auto; white-space: pre-wrap; background: var(--surface); border-radius: 8px; }
+@media (max-width: 940px) {
+  .hostColumns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 590px) {
+  .hostShell { display: block; }
+  .hostSidebar { padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); }
+  .hostSidebar .deskBrand { margin: 0 0 6px; font-size: 20px; }
+  .hostSidebar .deskBrand svg { width: 28px; height: 28px; }
+  .hostSidebar nav { display: flex; overflow: auto; }
+  .hostSidebar nav button { flex: none; gap: 6px; min-height: 36px; padding: 6px 8px; font-size: 13px; }
+  .hostSidebar nav svg { width: 16px; height: 16px; }
+  .hostTop { flex-wrap: wrap; }
+  .hostIdentity, .hostToggle { flex-wrap: wrap; }
+  .hostToggle select { max-width: 100%; }
+}

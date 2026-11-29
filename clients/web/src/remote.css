@@ -1,0 +1,149 @@
+.stage, .stage:fullscreen {
+  display: block;
+  border-radius: 0;
+  background: #05070c;
+  overflow: hidden;
+}
+.stage > video, .stage:fullscreen > video {
+  height: 100%;
+  transform: scale(var(--view-scale, 1));
+  transform-origin: center;
+}
+.stage.rotated > video, .stage.rotated:fullscreen > video {
+  width: 100dvh;
+  height: 100vw;
+  transform: translate(-50%, -50%) rotate(90deg) scale(var(--view-scale, 1));
+}
+.stage {
+  --dock-size: 38px;
+  --dock-offset: 8px;
+  --dock-top: max(8px, env(safe-area-inset-top));
+  --dock-bottom: max(8px, env(safe-area-inset-bottom));
+  --dock-right: max(8px, env(safe-area-inset-right));
+  --dock-left: max(8px, env(safe-area-inset-left));
+}
+.stage .menuBall {
+  width: var(--dock-size);
+  height: var(--dock-size);
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  box-shadow: none;
+  touch-action: none;
+  outline-offset: -2px;
+  user-select: none;
+  cursor: grab;
+  right: var(--dock-right);
+  top: clamp(calc(var(--dock-top) + var(--dock-size) / 2), var(--dock-y, 50%), calc(100% - var(--dock-bottom) - var(--dock-size) / 2));
+  transform: translateY(-50%);
+  isolation: isolate;
+}
+.menuBall::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc((var(--dock-size) - 38px) / 2);
+  border-radius: 11px;
+  border: 1px solid #77a7f27d;
+  background: #101b2ad9;
+  box-shadow: 0 2px 9px #0005;
+  transition: background var(--motion), border-color var(--motion), scale var(--motion);
+}
+.menuBall:active::before { scale: .92; }
+.menuBall[aria-expanded="true"]::before, .menuBall:hover::before { border-color: #75adff; background: #1d3962f0; }
+.stage[data-dock="left"] .menuBall { right: auto; left: var(--dock-left); }
+.stage .menuBall[data-dragging="true"] {
+  cursor: grabbing;
+  right: auto;
+  left: clamp(calc(var(--dock-left) + var(--dock-size) / 2), var(--drag-x), calc(100% - var(--dock-right) - var(--dock-size) / 2));
+  transform: translate(-50%, -50%);
+}
+.menuBackdrop { background: transparent; touch-action: none; }
+.stage .sessionDrawer {
+  --card: #131c28;
+  --surface: #1c2634;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --line: #344255;
+  --accent: #3b82f6;
+  --danger: #ef4444;
+  width: min(386px, calc(100% - var(--dock-size) - 3 * var(--dock-offset)));
+  top: 50%;
+  right: calc(var(--dock-right) + var(--dock-size) + var(--dock-offset));
+  bottom: auto;
+  left: auto;
+  transform: translateY(-50%);
+  padding: 0;
+  max-height: calc(100% - var(--dock-top) - var(--dock-bottom));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #131c28;
+  box-shadow: 0 12px 35px #0007;
+  opacity: 1;
+  scale: 1;
+  transition: opacity var(--motion) ease, scale var(--motion) ease, display var(--motion) allow-discrete;
+}
+.stage .sessionDrawer[hidden] { opacity: 0; scale: .985; pointer-events: none; }
+.stage[data-dock="left"] .sessionDrawer {
+  right: auto;
+  left: calc(var(--dock-left) + var(--dock-size) + var(--dock-offset));
+}
+@starting-style {
+  .stage .sessionDrawer:not([hidden]) { opacity: 0; scale: .985; }
+}
+.sessionDrawer .drawerTitle { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 12px 6px; }
+.drawerTitle h2 { font-size: 18px; }
+.drawerTitle .streamState { color: #73e5a2; font-size: 12px; }
+.drawerTitle .deskIcon { min-height: 36px; width: 36px; border: 1px solid var(--line); background: var(--surface); }
+.drawerMetrics { display: flex; flex-wrap: wrap; gap: 5px; padding: 3px 12px 8px; }
+.drawerMetrics span { padding: 4px 6px; border-radius: 5px; color: var(--muted); background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sessionDrawer .toolNav button[aria-current] { color: #98c3ff; border-bottom-color: var(--accent); }
+.stage .toolBody { min-height: 0; padding: 9px 12px 10px; }
+.toolBody > section > .shortcutRow { margin-block: 6px; }
+.sessionDrawer .diagnostics p { color: var(--muted); }
+.drawerViewModes { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.drawerViewModes label { display: grid; gap: 4px; margin-top: 8px; }
+.drawerFooter { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.drawerFooter button {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #ffb3b3;
+  background: #452735;
+  border-color: #703344;
+  font-weight: 700;
+}
+.drawerFooter button:hover { background: #653241; }
+.sessionDrawer .gamePadKeys { margin-block: 8px; }
+.sessionDrawer .textSender button { flex: none; white-space: nowrap; }
+.connectStatus { border: 1px solid #46566f; background: #131c28f2; z-index: 1; }
+@media (pointer: coarse) {
+  .stage { --dock-size: 48px; }
+  .drawerFooter button, .stage .toolBody button, .toolNav button { min-height: 48px; }
+  .drawerTitle .deskIcon { min-height: 48px; width: 48px; }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+  .stage .sessionDrawer, .stage[data-dock="left"] .sessionDrawer {
+    width: auto;
+    inset: auto var(--dock-right) var(--dock-bottom) var(--dock-left);
+    max-height: min(74dvh, calc(100% - var(--dock-top) - var(--dock-bottom)));
+    transform: none;
+  }
+  .stage:has(.sessionDrawer:not([hidden])) .menuBall {
+    top: var(--dock-top);
+    transform: none;
+  }
+  .stage:has(.sessionDrawer:not([hidden])) .menuBall[data-dragging="true"] {
+    top: clamp(calc(var(--dock-top) + var(--dock-size) / 2), var(--dock-y, 50%), calc(100% - var(--dock-bottom) - var(--dock-size) / 2));
+    transform: translate(-50%, -50%);
+  }
+}
+@media (max-height: 365px) {
+  .drawerMetrics { padding-block: 0 4px; }
+  .drawerTitle h2 { font-size: 16px; }
+  .toolNav button { min-height: 35px; }
+  .drawerFooter { padding: 5px 10px; }
+}

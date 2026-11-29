@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"github.com/gorilla/websocket"
+	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/windows"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+var ffmpeg = flag.String("ffmpeg", "ffmpeg.exe", "FFmpeg with ddagrab and h264_nvenc")
+var input = flag.String("input", "build/desk-input.exe", "Windows input helper")
+var web = flag.String("web", "clients/web/dist", "built web assets")
+var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
+var usbMediaPort = flag.Int("usb-media-port", 0, "optional loopback-only ICE-TCP port for an ADB reverse tunnel")
+var desktop = flag.Bool("desktop", false, "open the local host app")
+var trayStart = flag.Bool("tray-start", false, "start the Windows host in the notification area")
+var cert = flag.String("cert", "", "TLS certificate")
+var keyFile = flag.String("key", "", "TLS private key")
+var fps = flag.Int("fps", 60, "capture FPS (1..120)")
+var mbps = flag.Int("mbps", 12, "video target Mbit/s (1..500)")
+var allowClipboard = flag.Bool("allow-clipboard", false, "allow remote clipboard on locally invited sessions")
+var allowHostChanges = flag.Bool("allow-host-changes", false, "allow remote power, privacy and virtual monitor changes on locally invited sessions")
+
+func secret(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+type admission struct {
+	sync.Mutex
+	code, id string
+	viewer   string
+	expires  time.Time
+	decision chan bool
+	active   bool
+	paused   bool
+	stop     context.CancelFunc
+	opening  chan struct{}
+}
+
+func (a *admission) pair() {
+	a.Lock()
+	defer a.Unlock()
+	if a.active || a.paused {
+		fmt.Println("Session already pending or active")
+		return
+	}
+	a.code = secret(18)
+	a.expires = time.Now().Add(2 * time.Minute)
+	fmt.Println("PAIR", a.code)
+}
+func (a *admission) claim(code string, cancel context.CancelFunc) (string, chan bool, bool) {
+	a.Lock()
+	defer a.Unlock()
+	if a.paused || a.active || a.code == "" || time.Now().After(a.expires) || subtle.ConstantTimeCompare([]byte(code), []byte(a.code)) != 1 {
+		return "", nil, false
+	}
+	a.code = ""
+	a.viewer = "로컬 초대"
+	a.id = secret(6)
+	a.active = true
+	a.decision = make(chan bool, 1)
+	a.stop = cancel
+	return a.id, a.decision, true
+}
+func (a *admission) clear() {
+	a.Lock()
+	defer a.Unlock()
+	a.active = false
+	a.stop = nil
+	a.id = ""
+	a.viewer = ""
+	a.decision = nil
+}
+func (a *admission) command(s string) {
+	if s == "pair" {
+		a.pair()
+		return
+	}
+	a.Lock()
+	defer a.Unlock()
+	if s == "stop" && a.stop != nil {
+		a.stop()
+		return
+	}
+	if a.decision != nil && (s == "allow "+a.id || s == "deny "+a.id) {
+		a.decision <- strings.HasPrefix(s, "allow ")
+		a.decision = nil
+	}
+}
+
+type offer struct {
+	Quality Quality
+	Version int
+	Code    string
+	SDP     webrtc.SessionDescription
+	Trickle bool
+}
+
+func sameOrigin(r *http.Request) bool {
+	o, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return o.Scheme == scheme && strings.EqualFold(o.Host, r.Host) && o.User == nil
+}
+func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
+	if a.opening != nil {
+		select {
+		case a.opening <- struct{}{}:
+		default:
+			http.Error(w, "connection busy", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	release := func() {
+		if a.opening != nil {
+			<-a.opening
+		}
+	}
+	up := websocket.Upgrader{CheckOrigin: sameOrigin, HandshakeTimeout: 5 * time.Second}
+	ws, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		release()
+		return
+	}
+	defer ws.Close()
+	ws.SetReadLimit(128 << 10)
+	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	var req offer
+	err = ws.ReadJSON(&req)
+	release()
+	if err != nil || req.Version != 1 || req.SDP.Type != webrtc.SDPTypeOffer {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, decision, ok := a.claim(req.Code, cancel)
+	send := func(v any) error { ws.SetWriteDeadline(time.Now().Add(4 * time.Second)); return ws.WriteJSON(v) }
+	if !ok {
+		send(map[string]string{"error": "초대 코드가 만료되었거나 호스트가 사용 중입니다."})
+		return
+	}
+	defer a.clear()
+	ws.SetReadDeadline(time.Time{})
+	go func() { defer cancel(); _, _, _ = ws.ReadMessage() }()
+	fmt.Printf("REQUEST %s from %s · allow %s / deny %s\n", id, r.RemoteAddr, id, id)
+	if send(map[string]string{"pending": id}) != nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(45 * time.Second):
+		send(map[string]string{"error": "승인 시간이 지났습니다."})
+		return
+	case yes := <-decision:
+		if !yes {
+			send(map[string]string{"error": "호스트가 연결을 거절했습니다."})
+			return
+		}
+	}
+	log.Printf("session %s approved", id)
+	defer log.Printf("session %s ended", id)
+	if name, err := os.Hostname(); err == nil && name != "" {
+		if err := send(map[string]string{"hostName": name}); err != nil {
+			return
+		}
+	}
+	if err = stream(ctx, cancel, req, nil, send); err != nil && !errors.Is(err, context.Canceled) {
+		log.Println("session:", err)
+		send(map[string]string{"error": "호스트 스트림이 종료되었습니다. 호스트 로그를 확인하세요."})
+	}
+}
+func main() {
+	flag.Parse()
+	if *usbMediaPort < 0 || *usbMediaPort > 65535 {
+		log.Fatal("invalid USB media port")
+	}
+	if *trayStart || (len(os.Args) == 1 && strings.EqualFold(filepath.Base(os.Args[0]), "DesklinkHost.exe")) {
+		*desktop = true
+		*addr = "127.0.0.1:0"
+		exe, err := os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.Chdir(filepath.Dir(exe))
+	}
+	if *desktop && *ffmpeg == "ffmpeg.exe" {
+		path, err := encoderPath()
+		if err != nil {
+			dialog(err.Error())
+			log.Fatal(err)
+		}
+		*ffmpeg = path
+	}
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	tls := *cert != "" && *keyFile != ""
+	if (*cert == "") != (*keyFile == "") || (!tls && !net.ParseIP(host).IsLoopback()) {
+		log.Fatal("LAN requires -cert and -key; HTTP allowed only on a loopback IP")
+	}
+	if *fps < 1 || *fps > 120 || *mbps < 1 || *mbps > 500 {
+		log.Fatal("fps/mbps out of range")
+	}
+	if _, err := exec.LookPath(*ffmpeg); err != nil {
+		log.Fatal(err)
+	}
+	p, err := filepath.Abs(*input)
+	if err != nil {
+		log.Fatal(err)
+	}
+	*input = p
+	for _, path := range []string{p, filepath.Join(*web, "index.html")} {
+		if _, err := os.Stat(path); err != nil {
+			log.Fatal(err)
+		}
+	}
+	a := &admission{opening: make(chan struct{}, 16)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/session", a.serve)
+	mux.Handle("/", http.FileServer(http.Dir(*web)))
+	srv := http.Server{Addr: *addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("LISTEN", ln.Addr())
+	if *desktop {
+		if !net.ParseIP(host).IsLoopback() || tls {
+			log.Fatal("desktop manager requires loopback HTTP")
+		}
+		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
+		lock, err := windows.CreateMutex(nil, false, name)
+		managerFile := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink", "manager.bin")
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			if lock != 0 {
+				windows.CloseHandle(lock)
+			}
+			if !focusRunningDashboard() {
+				dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
+			}
+			return
+		}
+		if err != nil {
+			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
+		}
+		defer windows.CloseHandle(lock)
+		p, err := newProfile(a)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer p.cancel()
+		log.SetOutput(io.MultiWriter(os.Stderr, &p.logs))
+		log.Print("Desklink Windows 호스트 시작")
+		b, err := json.Marshal(map[string]string{"Addr": ln.Addr().String(), "Token": p.token})
+		if err == nil {
+			b, err = protect(b, true)
+		}
+		if err == nil {
+			err = os.WriteFile(managerFile, b, 0600)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer os.Remove(managerFile)
+		mux.HandleFunc("/manager", p.manage)
+		dashboard := &dashboardProcess{address: ln.Addr().String(), token: p.token}
+		defer dashboard.close()
+		go runTray(p, dashboard)
+		if !*trayStart {
+			if err = dashboard.show(false); err != nil {
+				log.Print(err)
+				dialog("Desklink 대시보드 파일을 열 수 없습니다. 호스트 ZIP의 모든 파일을 같은 폴더에 풀어 주세요.")
+			}
+		}
+		go func() { <-p.ctx.Done(); srv.Close() }()
+	}
+	fmt.Println("Commands: pair | allow ID | deny ID | stop | quit")
+	if !*desktop {
+		a.pair()
+		go func() {
+			s := bufio.NewScanner(os.Stdin)
+			for s.Scan() {
+				line := strings.TrimSpace(s.Text())
+				if line == "quit" {
+					break
+				}
+				a.command(line)
+			}
+			a.command("stop")
+			srv.Close()
+		}()
+	}
+	if tls {
+		err = srv.ServeTLS(ln, *cert, *keyFile)
+	} else {
+		err = srv.Serve(ln)
+	}
+	if err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+	// A hijacked WebSocket session owns its input helper until all held keys are released.
+	for {
+		a.Lock()
+		busy := a.active
+		a.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

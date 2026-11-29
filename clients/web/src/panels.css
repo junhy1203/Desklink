@@ -1,0 +1,84 @@
+.panel,
+.device {
+  margin: 16px 0;
+}
+.panel {
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  width: min(100%, 620px);
+  gap: 14px;
+}
+.panel h2,
+.panel p {
+  margin: 0;
+}
+.accountbar {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  max-width: 620px;
+  margin: 14px 0;
+}
+.accountbar span {
+  overflow-wrap: anywhere;
+}
+.quiet {
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.device {
+  width: min(100%, 620px);
+}
+.settings {
+  max-width: 620px;
+  margin: 20px 0;
+  padding: 14px 18px;
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.settings summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.settingsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+.settingsGrid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settingsGrid select {
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 9px;
+  border-radius: 8px;
+}
+.settingsGrid input[type="checkbox"] {
+  width: 18px;
+}
+.stage .settings {
+  max-width: 100%;
+  margin: 0;
+  border-radius: 0;
+  padding: 6px 16px;
+}
+.stage:fullscreen .settings[open] {
+  max-height: 35vh;
+  overflow: auto;
+}
+a {
+  color: var(--ink);
+  text-underline-offset: 3px;
+}

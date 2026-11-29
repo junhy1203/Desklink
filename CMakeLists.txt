@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+project(Desklink LANGUAGES CXX)
+add_executable(desk-input host/input.cpp host/audio.cpp host/session-tools.cpp host/gamepad.cpp host/displays.cpp)
+target_compile_features(desk-input PRIVATE cxx_std_20)
+target_link_libraries(desk-input PRIVATE dxgi user32 ole32 uuid)
+option(DESKLINK_TEST_TARGET "Build the interactive input verification window" OFF)
+if(DESKLINK_TEST_TARGET)
+    add_executable(input-target tests/input-target.cpp)
+    target_compile_features(input-target PRIVATE cxx_std_20)
+    target_link_libraries(input-target PRIVATE dxgi user32 gdi32)
+endif()
+

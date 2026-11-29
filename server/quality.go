@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/pion/webrtc/v4"
+	"log"
+	"math"
+	"strconv"
+	"time"
+)
+
+type Quality struct {
+	Width      int
+	Height     int
+	FPS        int
+	Mbps       int
+	Preset     int
+	HideCursor bool
+}
+
+func (q Quality) normalized() (Quality, error) {
+	if q.FPS == 0 {
+		q.FPS = *fps
+	}
+	if q.Mbps == 0 {
+		q.Mbps = *mbps
+	}
+	if q.Preset == 0 {
+		q.Preset = 2
+	}
+	if q.FPS < 1 || q.FPS > 120 || q.Mbps < 1 || q.Mbps > 500 || q.Preset < 1 || q.Preset > 3 || q.Width < 0 || q.Height < 0 || q.Width > 8192 || q.Height > 8192 || (q.Width == 0) != (q.Height == 0) || (q.Width != 0 && (q.Width < 160 || q.Height < 90)) {
+		return q, fmt.Errorf("invalid stream settings")
+	}
+	return q, nil
+}
+
+type display struct {
+	handle        uint64
+	width, height int
+}
+
+func (q Quality) args(d display) []string {
+	cursor := 1
+	if q.HideCursor {
+		cursor = 0
+	}
+	source := fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d", d.handle, q.FPS, cursor)
+	ratio := 1.0
+	if q.Width > 0 {
+		ratio = math.Min(1, math.Min(float64(q.Width)/float64(d.width), float64(q.Height)/float64(d.height)))
+	}
+	w := max(2, int(math.Round(float64(d.width)*ratio/2))*2)
+	h := max(2, int(math.Round(float64(d.height)*ratio/2))*2)
+	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect", w, h)
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source, "-fps_mode", "passthrough", "-delay", "0"}
+	rate := strconv.Itoa(q.Mbps) + "M"
+	bufferFrames := 1
+	if q.Preset == 3 {
+		// Let complex updates borrow an extra frame of rate-control budget.
+		// Spatial AQ works within the current picture and needs no lookahead.
+		bufferFrames = 2
+		args = append(args, "-spatial-aq", "1")
+	}
+	return append(args, "-an", "-c:v", "h264_nvenc", "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-profile:v", "baseline", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
+}
+func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, updates chan Quality) {
+	dc.OnMessage(func(m webrtc.DataChannelMessage) {
+		var q Quality
+		if !m.IsString || len(m.Data) > 512 || json.Unmarshal(m.Data, &q) != nil {
+			return
+		}
+		q, err := q.normalized()
+		if err != nil {
+			return
+		}
+		q = limitQuality(ctx, q)
+		select {
+		case <-updates:
+		default:
+		}
+		select {
+		case updates <- q:
+		default:
+		}
+	})
+}
+func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality) error {
+	var seq uint16
+	start := time.Now()
+	failures := 0
+	for {
+		child, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		// capture emits one readiness signal after forwarding its first access unit.
+		ready := make(chan time.Time, 1)
+		go func(current Quality) { done <- capture(child, track, &seq, start, displays, current, ready) }(q)
+		select {
+		case <-ctx.Done():
+			stop()
+			<-done
+			return ctx.Err()
+		case next := <-updates:
+			stop()
+			<-done
+			q = next
+			failures = 0
+		case <-displays.changed:
+			stop()
+			<-done
+			failures = 0
+		case err := <-done:
+			stop()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			select {
+			case firstFrame := <-ready:
+				if time.Since(firstFrame) >= 10*time.Second {
+					failures = 0
+				}
+			default:
+			}
+			failures++
+			log.Printf("capture stopped (attempt %d): %v", failures, err)
+			if failures >= 4 {
+				return fmt.Errorf("capture recovery exhausted")
+			}
+		}
+		displays.controls.suspend(true)
+		if failures > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(failures) * 350 * time.Millisecond):
+			}
+		}
+		// A newer target may have arrived while the old encoder was exiting.
+		select {
+		case q = <-updates:
+			failures = 0
+		default:
+		}
+	}
+}
