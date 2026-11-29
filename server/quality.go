@@ -102,6 +102,11 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			<-done
 			return ctx.Err()
 		case next := <-updates:
+			if next == q {
+				log.Print("receiver requested video refresh")
+			} else {
+				log.Printf("receiver changed video settings: %dx%d, %d FPS, %d Mbps, P%d", next.Width, next.Height, next.FPS, next.Mbps, next.Preset)
+			}
 			stop()
 			<-done
 			q = next

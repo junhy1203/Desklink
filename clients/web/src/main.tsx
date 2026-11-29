@@ -238,7 +238,7 @@ function App() {
         gap > 2500 &&
         now - lastRecovery.current > 15000
       ) {
-        if (session.current?.configure(optionsRef.current, true)) {
+        if (session.current?.recoverVideo()) {
           lastRecovery.current = now;
           lastInteraction.current = 0;
         }
@@ -250,8 +250,6 @@ function App() {
       if (id) v.cancelVideoFrameCallback(id);
     };
   }, [busy]);
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
   useEffect(() => {
     const hide = () => {
       if (document.hidden) release();
@@ -636,16 +634,6 @@ function App() {
               onClick={event => { event.stopPropagation(); dismissMenu(); }}
               onContextMenu={event => event.preventDefault()}
             />
-          )}
-          {busy && !drawer && input.mode === "pad" && (
-            <div className="gameMouseButtons">
-              {["좌클릭", "우클릭"].map((label, i) =>
-                <button key={label} onPointerDown={e => {
-                  e.preventDefault();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  session.current?.send(7, 0, 0, i * 4 + 1);
-                }} onLostPointerCapture={() => session.current?.send(7, 0, 0, i * 4)}>{label}</button>)}
-            </div>
           )}
           {(message !== "연결됨" || !firstVideo) && !drawer && busy && (
             <div className="connectStatus">
@@ -1052,7 +1040,10 @@ function App() {
                 <span>RTT {value(metrics.rtt)} ms</span>
               </div>
               <p>
-                최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
+                  수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
+                </p>
+                <p>
+                  최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
               </p>
               <p>
                 지터 {value(metrics.jitter, 1)} ms · 누적 패킷 손실률{" "}

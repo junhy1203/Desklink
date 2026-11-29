@@ -294,7 +294,7 @@ func main() {
 			log.Fatal(err)
 		}
 		defer p.cancel()
-		log.SetOutput(io.MultiWriter(os.Stderr, &p.logs))
+		log.SetOutput(io.MultiWriter(&p.logs, os.Stderr))
 		log.Print("Desklink Windows 호스트 시작")
 		b, err := json.Marshal(map[string]string{"Addr": ln.Addr().String(), "Token": p.token})
 		if err == nil {

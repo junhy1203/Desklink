@@ -1,6 +1,8 @@
 import { cloud, onlineApp, settings, defaults, SignalingUnavailable, type Options } from "./cloud";
 export type Metrics = {
   fps?: number;
+  receivedFPS?: number;
+  presentedFPS?: number;
   mbps?: number;
   rtt?: number;
   width?: number;
@@ -28,6 +30,10 @@ export class Session {
   private badIntervals = 0;
   private stalledSince?: number;
   private lastRefresh = -Infinity;
+  recoverVideo() {
+    if (performance.now() - this.lastRefresh < 15000) return false;
+    return this.configure(this.options, true);
+  }
   configure(value: Options, force = false) {
     if (
       value.mbps !== this.options.mbps ||
@@ -106,6 +112,8 @@ export class Session {
     bytes: number;
     time: number;
     frames: number;
+    receivedFrames?: number;
+    presentedFrames?: number;
     lost: number;
     packets: number;
     emitted: number;
@@ -190,13 +198,6 @@ export class Session {
             }
           });
         return;
-      }
-      if ("jitterBufferTarget" in e.receiver) {
-        try {
-          e.receiver.jitterBufferTarget = 0;
-        } catch {
-          /* Receiver uses its own target. */
-        }
       }
       this.video.srcObject = new MediaStream([e.track]);
       this.video.play().catch(() => this.close("영상 재생에 실패했습니다."));
@@ -387,6 +388,8 @@ export class Session {
           m.rtt = 1000 * pair.currentRoundTripTime;
       }
       if (r.type === "inbound-rtp" && r.kind === "video") {
+        const playback = this.video.getVideoPlaybackQuality?.();
+        const presented = playback && playback.totalVideoFrames - playback.droppedVideoFrames;
         m.width = r.frameWidth;
         m.height = r.frameHeight;
         m.dropped = r.framesDropped;
@@ -402,6 +405,10 @@ export class Session {
           const dt = r.timestamp - this.prev.time;
           m.mbps = ((r.bytesReceived - this.prev.bytes) * 0.008) / dt;
           m.fps = ((r.framesDecoded - this.prev.frames) * 1000) / dt;
+          if (typeof r.framesReceived === "number" && this.prev.receivedFrames !== undefined)
+            m.receivedFPS = Math.max(0, r.framesReceived - this.prev.receivedFrames) * 1000 / dt;
+          if (presented !== undefined && this.prev.presentedFrames !== undefined)
+            m.presentedFPS = Math.max(0, presented - this.prev.presentedFrames) * 1000 / dt;
           const dropped = Math.max(0, lost - this.prev.lost);
           const delivered = Math.max(0, r.packetsReceived - this.prev.packets);
           const emitted = r.jitterBufferEmittedCount - this.prev.emitted;
@@ -411,11 +418,12 @@ export class Session {
           const now = performance.now();
           // An idle desktop can send no frames for a long time. Refresh only
           // when video bytes keep arriving but the decoder makes no progress.
+          const stuck = r.framesDecoded === this.prev.frames ||
+            (this.options.fps >= 10 && m.fps <= 2 && m.mbps >= 8);
           if (!document.hidden && r.bytesReceived > this.prev.bytes &&
-              r.framesDecoded === this.prev.frames && this.pc.connectionState === "connected") {
+              stuck && this.pc.connectionState === "connected") {
             this.stalledSince ??= now;
-            if (now - this.stalledSince >= 2000 && now - this.lastRefresh >= 15000) {
-              this.configure(this.options, true);
+            if (now - this.stalledSince >= 2000 && this.recoverVideo()) {
               this.stalledSince = undefined;
             }
           } else {
@@ -454,6 +462,8 @@ export class Session {
           bytes: r.bytesReceived,
           time: r.timestamp,
           frames: r.framesDecoded,
+          receivedFrames: r.framesReceived,
+          presentedFrames: presented,
           lost,
           packets: r.packetsReceived,
           emitted: r.jitterBufferEmittedCount,
