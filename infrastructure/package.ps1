@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$WebDestination,[string]$HostExecutable,[string]$AndroidApk)
+param([Parameter(Mandatory=$true)][string]$WebDestination,[string]$HostExecutable,[string]$AndroidApk,[switch]$WindowsInstaller)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $stage=Join-Path $root ('build\package-'+[Guid]::NewGuid().ToString('N'))
@@ -21,4 +21,7 @@ if ($AndroidApk) {
 }
 Compress-Archive -Path "$stage\*" -DestinationPath (Join-Path $WebDestination 'Desklink-Windows.zip') -Force
 Copy-Item -LiteralPath (Join-Path $WebDestination 'Desklink-Windows.zip') -Destination (Join-Path $WebDestination 'Desklink-Windows-displays-r1.zip') -Force
+if ($WindowsInstaller) {
+    & (Join-Path $PSScriptRoot 'installer\build.ps1') -Payload $stage -Destination (Join-Path $WebDestination 'Desklink-Windows.msi')
+}
 

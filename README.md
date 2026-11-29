@@ -2,11 +2,11 @@
 
 ## Google 계정으로 시작
 
-Windows 호스트에서 **DesklinkHost.exe → Google 계정 추가 → 이 PC 등록**을 선택한다. 수신 기기에서는 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인하고 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 기존 Word 주소에서도 등록한 PC에 연결할 수 있다. [다운로드, 다중 계정과 영상 설정](docs/google-connect.md)
+Windows에서는 [Desklink 설치·업데이트 MSI](https://word.junhyuk.site/desklink/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 로그인 시 자동 시작을 등록한다. 이후에도 같은 MSI 경로에서 최신 버전을 받아 업데이트할 수 있다.
 
-Desklink는 Windows PC의 화면을 웹과 Android에서 보고 조작하는 단일 세션 원격 데스크톱이다. Windows 호스트는 자체 창에서 대시보드를 표시하며 앱 내부 렌더링에 WebView2 Runtime을 사용한다. [리뉴얼 빌드 및 검증 기록](docs/renewal-validation.md)에서 로컬 산출물, 스크린샷, 지원 범위를 확인할 수 있다.
+웹·Android·iPhone·iPad에서 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인한 뒤 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 이미 연결 중이면 최대 두 기기까지 **함께 보기**를 선택할 수 있다. 각 뷰어는 영상 품질과 표시할 모니터를 따로 설정할 수 있다. [계정 및 영상 설정](docs/google-connect.md)
 
-iPhone과 iPad용 SwiftUI 클라이언트의 빌드, 서명 및 기기 설치 절차는 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다. [보안 점검](docs/SECURITY.md)에 플랫폼별 수정과 검증 범위를 기록했다.
+iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드와 서명, 설치 방법은 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다.
 
 ## 이 PC에서 시작
 

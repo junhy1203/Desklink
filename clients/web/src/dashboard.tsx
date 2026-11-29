@@ -15,7 +15,7 @@ const nativeAndroid = navigator.userAgent.includes("DesklinkAndroid/");
 const nativeApp = nativeAndroid || iPadApp;
 const downloadRoot = !onlineApp ? "https://word.junhyuk.site/desklink/" :
   location.pathname.startsWith("/desklink/") ? "/desklink/" : "/";
-const windowsDownload = downloadRoot + "Desklink-Windows.zip";
+const windowsDownload = downloadRoot + "Desklink-Windows.msi";
 const androidDownload = downloadRoot + "desklink-downloads/Desklink.apk";
 
 export function Dashboard({ connect, preferences, direct, hidden, status }: {

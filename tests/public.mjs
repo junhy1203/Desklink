@@ -15,10 +15,10 @@ try{
  const status=await page.evaluate(async()=> (await fetch('/api/desklink/list',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status);
  assert.ok([401,403].includes(status));
  const download=await page.getByRole('link',{name:'Windows 호스트 앱 다운로드'}).getAttribute('href');
- assert.ok(download?.endsWith('Desklink-Windows.zip?v=displays-r1'));
+ assert.ok(download?.endsWith('Desklink-Windows.msi'));
  const digest=await page.evaluate(async path=>{
    const res=await fetch(path);
-   if(res.status!==200)throw Error('Windows ZIP HTTP '+res.status);
+   if(res.status!==200)throw Error('Windows installer HTTP '+res.status);
    const hash=await crypto.subtle.digest('SHA-256',await res.arrayBuffer());
    return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
  },download);
@@ -30,6 +30,6 @@ try{
  const popup=page.waitForEvent('popup');
  if(desk) await page.locator('#login').click();else await page.getByRole('button',{name:'Google로 로그인'}).click();
  const google=await popup;await google.waitForURL(u=>u.hostname==='accounts.google.com',{timeout:20000,waitUntil:'commit'});
- console.log('PASS public UI, anonymous directory rejection, Windows ZIP, Google authorization navigation');
+ console.log('PASS public UI, anonymous directory rejection, Windows installer, Google authorization navigation');
 }finally{await browser.close()}
 
