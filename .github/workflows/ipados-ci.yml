@@ -37,6 +37,10 @@ jobs:
         run: |
           set -o pipefail
           xcrun swift test --package-path clients/ipad --scratch-path build/ipad/policy 2>&1 | tee build/ipad/policy-tests.log
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Build shared web viewer and loopback video fixture
         run: |
           npm ci --prefix clients/web
