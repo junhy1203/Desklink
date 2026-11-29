@@ -1,3 +1,5 @@
+import AVFoundation
+import AudioToolbox
 import Foundation
 import SwiftUI
 @preconcurrency import WebRTC
@@ -5,17 +7,26 @@ import SwiftUI
 enum RemoteTarget: Identifiable {
     case cloud(DesklinkDevice)
     case local(URL, invite: String)
+    #if DEBUG && targetEnvironment(simulator)
+    case simulatorLoopback
+    #endif
 
     var id: String {
         switch self {
         case .cloud(let device): return device.id
         case .local(let url, _): return url.absoluteString
+        #if DEBUG && targetEnvironment(simulator)
+        case .simulatorLoopback: return "simulator-loopback"
+        #endif
         }
     }
     var title: String {
         switch self {
         case .cloud(let device): return device.name
         case .local(let url, _): return url.host ?? "Windows"
+        #if DEBUG && targetEnvironment(simulator)
+        case .simulatorLoopback: return "Simulator loopback"
+        #endif
         }
     }
 }
@@ -71,12 +82,99 @@ private final class DirectSocketDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+// The default WebRTC device uses VoiceProcessingIO and enables its microphone
+// bus during playout initialization. Desklink only plays audio from the host.
+private final class PlaybackAudioDevice: NSObject, RTCAudioDevice {
+    private var delegate: RTCAudioDeviceDelegate?
+    private var unit: AUAudioUnit?
+    private let session = AVAudioSession.sharedInstance()
+
+    let deviceInputSampleRate = 48_000.0
+    let inputIOBufferDuration = 0.01
+    let inputNumberOfChannels = 1
+    let inputLatency = 0.0
+    let deviceOutputSampleRate = 48_000.0
+    let outputNumberOfChannels = 2
+    var outputIOBufferDuration: TimeInterval { max(0.01, session.ioBufferDuration) }
+    var outputLatency: TimeInterval { session.outputLatency }
+    var isInitialized: Bool { delegate != nil }
+    var isPlayoutInitialized: Bool { unit != nil }
+    private(set) var isPlaying = false
+    let isRecordingInitialized = false
+    let isRecording = false
+
+    func initialize(with delegate: RTCAudioDeviceDelegate) -> Bool {
+        self.delegate = delegate
+        return true
+    }
+
+    func initializePlayout() -> Bool {
+        if unit != nil { return true }
+        guard let delegate, let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
+            sampleRate: deviceOutputSampleRate, channels: 2, interleaved: true) else { return false }
+        do {
+            let component = AudioComponentDescription(componentType: kAudioUnitType_Output,
+                componentSubType: kAudioUnitSubType_RemoteIO, componentManufacturer: kAudioUnitManufacturer_Apple,
+                componentFlags: 0, componentFlagsMask: 0)
+            let output = try AUAudioUnit(componentDescription: component)
+            output.isInputEnabled = false
+            output.isOutputEnabled = true
+            try output.inputBusses[0].setFormat(format)
+            let pull = delegate.getPlayoutData
+            output.outputProvider = { flags, timestamp, frameCount, bus, buffers in
+                pull(flags, timestamp, bus, frameCount, buffers)
+            }
+            unit = output
+            return true
+        } catch { return false }
+    }
+
+    func startPlayout() -> Bool {
+        if isPlaying { return true }
+        guard let unit else { return false }
+        do {
+            try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
+            try session.setActive(true)
+            try unit.allocateRenderResources()
+            try unit.startHardware()
+            isPlaying = true
+            return true
+        } catch {
+            if unit.renderResourcesAllocated { unit.deallocateRenderResources() }
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            return false
+        }
+    }
+
+    func stopPlayout() -> Bool {
+        guard isPlaying, let unit else { return true }
+        unit.stopHardware()
+        unit.deallocateRenderResources()
+        delegate?.notifyAudioOutputInterrupted()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        isPlaying = false
+        return true
+    }
+
+    func initializeRecording() -> Bool { false }
+    func startRecording() -> Bool { false }
+    func stopRecording() -> Bool { true }
+
+    func terminateDevice() -> Bool {
+        _ = stopPlayout()
+        unit = nil
+        delegate = nil
+        return true
+    }
+}
+
 @MainActor
 final class RemoteSession: NSObject, ObservableObject {
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
-                                        decoderFactory: RTCDefaultVideoDecoderFactory())
+                                        decoderFactory: RTCDefaultVideoDecoderFactory(),
+                                        audioDevice: PlaybackAudioDevice())
     }()
 
     @Published private(set) var status = "연결 준비 중"
@@ -176,13 +274,13 @@ final class RemoteSession: NSObject, ObservableObject {
         sound = channel(pc, name: "sound")
         guard control != nil, motion != nil else { throw DesklinkFailure.response }
         let offer: RTCSessionDescription = try await withCheckedThrowingContinuation { continuation in
-            pc.offer(for: constraints) { description, error in
+            pc.offer(for: constraints) { @Sendable description, error in
                 if let description { continuation.resume(returning: description) }
                 else { continuation.resume(throwing: error ?? DesklinkFailure.response) }
             }
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            pc.setLocalDescription(offer) { error in
+            pc.setLocalDescription(offer) { @Sendable error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
@@ -190,6 +288,9 @@ final class RemoteSession: NSObject, ObservableObject {
         switch target {
         case .cloud(let device): try await connectCloud(directory, pc: pc, device: device, generation: expected)
         case .local(let url, let invite): try await connectDirect(pc: pc, url: url, invite: invite, generation: expected)
+        #if DEBUG && targetEnvironment(simulator)
+        case .simulatorLoopback: try await simulatorLoopback(pc)
+        #endif
         }
     }
 
@@ -271,7 +372,7 @@ final class RemoteSession: NSObject, ObservableObject {
                 for c in signal.candidates ?? [] where !c.candidate.isEmpty && received.insert(c).inserted {
                     let candidate = RTCIceCandidate(sdp: c.candidate, sdpMLineIndex: c.sdpMLineIndex ?? 0, sdpMid: c.sdpMid)
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                        pc.add(candidate, completionHandler: { _ in continuation.resume() })
+                        pc.add(candidate, completionHandler: { @Sendable _ in continuation.resume() })
                     }
                 }
             }
@@ -323,15 +424,13 @@ final class RemoteSession: NSObject, ObservableObject {
 
     private func apply(_ description: SignalDescription, pc: RTCPeerConnection) async throws {
         guard description.type == "answer", description.sdp.utf8.count <= 128 * 1024 else { throw DesklinkFailure.response }
-        status = "영상 연결 중"
+        status = "호스트 응답 처리 중"
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: description.sdp)) { error in
+            pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: description.sdp)) { @Sendable error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
         guard peer === pc, !Task.isCancelled else { throw CancellationError() }
-        if track == nil { track = pc.transceivers.compactMap { $0.receiver.track as? RTCVideoTrack }.first }
-        startStatistics()
         waitForFirstFrame()
     }
 
@@ -382,6 +481,12 @@ final class RemoteSession: NSObject, ObservableObject {
         guard size.width > 0, size.height > 0 else { return }
         mediaSize = size
         receivedVideo = true
+        #if DEBUG && targetEnvironment(simulator)
+        if case .simulatorLoopback = target {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("desklink-first-frame")
+            try? Data("first frame \(Int(size.width))x\(Int(size.height))\n".utf8).write(to: path, options: .atomic)
+        }
+        #endif
         firstFrameDeadline?.cancel()
         firstFrameDeadline = nil
         if let state = peer?.iceConnectionState, state == .connected || state == .completed {
@@ -402,7 +507,6 @@ final class RemoteSession: NSObject, ObservableObject {
                         self.status = "첫 화면 다시 요청 중"
                     }
                 }
-                try await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self, !self.receivedVideo else { return }
                 let reason = (self.lastStats?.frames ?? 0) > 0 ? "영상은 수신됐지만 화면에 표시할 수 없습니다." :
                     (self.lastStats?.bytes ?? 0) > 0 ? "호스트 영상을 디코딩할 수 없습니다." :
@@ -424,10 +528,12 @@ final class RemoteSession: NSObject, ObservableObject {
     }
 
     private func startStatistics() {
+        guard stats == nil else { return }
         stats = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             while !Task.isCancelled, let self, let peer = self.peer {
                 let report: RTCStatisticsReport = await withCheckedContinuation { continuation in
-                    peer.statistics(completionHandler: { continuation.resume(returning: $0) })
+                    peer.statistics(completionHandler: { @Sendable report in continuation.resume(returning: report) })
                 }
                 guard !Task.isCancelled, self.peer === peer else { return }
                 self.record(report)
@@ -516,6 +622,56 @@ final class RemoteSession: NSObject, ObservableObject {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+extension RemoteSession {
+    private func simulatorLoopback(_ receiver: RTCPeerConnection) async throws {
+        let config = RTCConfiguration()
+        config.sdpSemantics = .unifiedPlan
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let sender = Self.factory.peerConnection(with: config, constraints: constraints, delegate: nil)
+        else { throw DesklinkFailure.response }
+        defer { sender.close() }
+        let source = Self.factory.videoSource()
+        let capturer = RTCVideoCapturer(delegate: source)
+        let track = Self.factory.videoTrack(with: source, trackId: "simulator-video")
+        _ = sender.add(track, streamIds: ["simulator"])
+        let audio = Self.factory.audioTrack(withTrackId: "simulator-audio")
+        _ = sender.add(audio, streamIds: ["simulator"])
+
+        let offer = try await gatheredDescription(receiver)
+        try await sender.setRemoteDescription(offer)
+        let answer = try await sender.answer(for: constraints)
+        try await sender.setLocalDescription(answer)
+        let gathered = try await gatheredDescription(sender)
+        try await apply(SignalDescription(type: "answer", sdp: gathered.sdp), pc: receiver)
+
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess,
+              let pixel else { throw DesklinkFailure.response }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        if let pixels = CVPixelBufferGetBaseAddress(pixel) {
+            memset(pixels, 176, CVPixelBufferGetDataSize(pixel))
+        }
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        let buffer = RTCCVPixelBuffer(pixelBuffer: pixel)
+        while !Task.isCancelled {
+            let frame = RTCVideoFrame(buffer: buffer, rotation: ._0,
+                                      timeStampNs: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
+            source.capturer(capturer, didCapture: frame)
+            try await Task.sleep(nanoseconds: 33_000_000)
+        }
+    }
+
+    private func gatheredDescription(_ peer: RTCPeerConnection) async throws -> RTCSessionDescription {
+        for _ in 0..<50 {
+            if peer.iceGatheringState == .complete, let description = peer.localDescription { return description }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw DesklinkFailure.timeout
+    }
+}
+#endif
+
 extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange state: RTCSignalingState) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
@@ -534,6 +690,7 @@ extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
                 self.recovery?.cancel()
                 self.recovery = nil
                 self.status = self.receivedVideo ? "연결됨" : "영상 수신 대기"
+                self.startStatistics()
             default: break
             }
         }

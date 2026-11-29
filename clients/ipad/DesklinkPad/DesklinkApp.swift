@@ -8,7 +8,20 @@ struct DesklinkApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DesklinkHome(directory: directory, theme: $theme, target: $target)
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-desklink-loopback") {
+                DesklinkRemoteView(target: .simulatorLoopback, directory: directory, close: {}, lockMouse: { _ in })
+            } else {
+                dashboard
+            }
+            #else
+            dashboard
+            #endif
+        }
+    }
+
+    private var dashboard: some View {
+        DesklinkHome(directory: directory, theme: $theme, target: $target)
                 .preferredColorScheme(theme == "system" ? nil : theme == "light" ? .light : .dark)
                 .background(RemotePresentation(target: $target, directory: directory))
                 .task {
@@ -17,7 +30,6 @@ struct DesklinkApp: App {
                         try? await Task.sleep(nanoseconds: 6_000_000_000)
                     }
                 }
-        }
     }
 }
 
