@@ -61,13 +61,27 @@ jobs:
           bash clients/ipad/sign.sh "$EXPORT_METHOD"
           cd build/ipad
           shasum -a 256 Desklink-iPadOS.ipa > Desklink-iPadOS.ipa.sha256
-      - name: Store the IPA and checksum privately
+      - name: Encrypt the IPA and checksum for the recipient
+        env:
+          IPA_ARTIFACT_RECIPIENT_CERT: ${{ secrets.IPA_ARTIFACT_RECIPIENT_CERT }}
+        run: |
+          : "${IPA_ARTIFACT_RECIPIENT_CERT:?Set the IPA recipient's public certificate in the signing environment.}"
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -f -- "$scratch"/{recipient.pem,Desklink-iPadOS.zip}; rmdir "$scratch"' EXIT
+          printf '%s\n' "$IPA_ARTIFACT_RECIPIENT_CERT" > "$scratch/recipient.pem"
+          openssl3="$(brew --prefix openssl@3)/bin/openssl"
+          "$openssl3" x509 -checkend 0 -noout -in "$scratch/recipient.pem"
+          python3 -m zipfile -c "$scratch/Desklink-iPadOS.zip" \
+            build/ipad/Desklink-iPadOS.ipa build/ipad/Desklink-iPadOS.ipa.sha256
+          "$openssl3" cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$scratch/Desklink-iPadOS.zip" -out build/ipad/Desklink-iPadOS.zip.cms \
+            -recip "$scratch/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - name: Upload the encrypted IPA package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desklink-ipados-signed
-          path: |
-            build/ipad/Desklink-iPadOS.ipa
-            build/ipad/Desklink-iPadOS.ipa.sha256
+          name: desklink-ipados-encrypted
+          path: build/ipad/Desklink-iPadOS.zip.cms
           retention-days: 14
           if-no-files-found: error
       - name: Upload explicitly approved internal TestFlight build

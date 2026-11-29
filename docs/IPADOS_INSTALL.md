@@ -6,9 +6,12 @@ App Store Connect에서 처리된 빌드를 내부 테스트 그룹에 지정한
 
 ## Ad Hoc
 
-iPad의 UDID를 Apple Developer 계정에 등록한 뒤, 그 기기가 포함된 프로비저닝 프로파일로 IPA를 내보낸다. GitHub 아티팩트를 내려받아 압축을 풀고 체크섬을 확인한다.
+iPad의 UDID를 Apple Developer 계정에 등록한 뒤, 그 기기가 포함된 프로비저닝 프로파일로 IPA를 내보낸다. GitHub의 `desklink-ipados-encrypted` 아티팩트를 내려받아 바깥 ZIP을 푼 후, 등록한 수신자 키로 CMS 파일을 복호화하고 체크섬을 확인한다.
 
 ```bash
+openssl cms -decrypt -binary -inform DER -in Desklink-iPadOS.zip.cms \
+  -recip desklink-ipa-recipient.pem -inkey desklink-ipa-private.pem -out Desklink-iPadOS.zip
+unzip Desklink-iPadOS.zip
 shasum -a 256 -c Desklink-iPadOS.ipa.sha256
 ```
 
