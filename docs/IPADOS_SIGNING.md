@@ -2,6 +2,8 @@
 
 GitHub의 `iPadOS signed release` 워크플로는 `ipados-signing` 환경에서 수동 실행한다. 환경에는 `main`과 `v*` 태그 규칙이 있다. 태그는 `main`의 이력에 있는 커밋을 가리켜야 한다. 같은 커밋에서 iPadOS CI와 보안 워크플로가 성공해야 서명에 진입한다. [저장소 배포 환경](https://github.com/junhy1203/Desklink/settings/environments)
 
+서명 전에 비공개 `main` 브랜치의 보호 설정도 필요하다. 현재 저장소 플랜에서 GitHub API가 해당 기능을 차단하고 있어 서명 워크플로의 사전 검증을 통과할 수 없다. [GitHub 브랜치 보호 문서](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+
 Apple Developer Program의 Apple Distribution 인증서를 개인 키 포함 P12로 내보낸다. 명시적 Bundle ID에 맞는 배포 프로파일을 준비한다. Ad Hoc은 기기 UDID가 등록된 프로파일을, TestFlight는 App Store Connect 프로파일을 사용한다. 해당 파일은 아래 이름으로 **환경 Secrets**에 등록한다. [GitHub의 Apple 서명 안내](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)
 
 | Secret | 값 |
