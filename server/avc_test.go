@@ -29,7 +29,14 @@ func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
 	staged := make(chan struct{})
 	next := &capturePublisher{ctx: context.Background(), out: sink, clock: clock, gate: gate, staged: staged}
 	done := make(chan error, 1)
-	go func() { done <- next.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 3800}}) }()
+	source := &rtp.Packet{Header: rtp.Header{Timestamp: 3800}}
+	go func() {
+		if err := next.WriteRTP(source); err != nil {
+			done <- err
+			return
+		}
+		done <- next.WriteRTP(source)
+	}()
 	<-staged
 	if err := active.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 4100}}); err != nil {
 		t.Fatal(err)
@@ -38,9 +45,10 @@ func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	last := sink.packets[2]
-	if last.Timestamp != 4101 || last.SequenceNumber != 3 {
-		t.Fatalf("handoff timestamp %d, sequence %d", last.Timestamp, last.SequenceNumber)
+	for i, packet := range sink.packets[2:] {
+		if packet.Timestamp != 4101 || packet.SequenceNumber != uint16(3+i) {
+			t.Fatalf("handoff fragment %d timestamp %d, sequence %d", i, packet.Timestamp, packet.SequenceNumber)
+		}
 	}
 }
 

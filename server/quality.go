@@ -128,12 +128,13 @@ func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
 			p.offset = p.clock.timestamp + 1 - pkt.Timestamp
 		}
 	}
+	packet := *pkt
 	p.clock.sequence++
-	pkt.SequenceNumber = p.clock.sequence
-	pkt.Timestamp += p.offset
-	p.clock.timestamp = pkt.Timestamp
+	packet.SequenceNumber = p.clock.sequence
+	packet.Timestamp += p.offset
+	p.clock.timestamp = packet.Timestamp
 	p.clock.started = true
-	return p.out.WriteRTP(pkt)
+	return p.out.WriteRTP(&packet)
 }
 
 type videoCapture struct {
