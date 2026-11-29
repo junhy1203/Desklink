@@ -25,6 +25,38 @@ case "$mode" in
       CODE_SIGNING_ALLOWED=NO build
     printf '%s\n' "$work/derived/Build/Products/Debug-iphonesimulator/Desklink.app"
     ;;
+  unsigned)
+    xcrun --sdk iphoneos --show-sdk-path >/dev/null
+    xcodebuild "${arguments[@]}" -configuration Release -sdk iphoneos \
+      -destination 'generic/platform=iOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+    stage="$(mktemp -d "$work/unsigned.XXXXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    app="$stage/Payload/Desklink.app"
+    mkdir -p "$stage/Payload"
+    ditto "$work/derived/Build/Products/Release-iphoneos/Desklink.app" "$app"
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:0' "$app/Info.plist")" == 2 ]]
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleSupportedPlatforms:0' "$app/Info.plist")" == iPhoneOS ]]
+    [[ ! -e "$app/embedded.mobileprovision" ]]
+    binaries=("$app/Desklink" "$app/Frameworks/WebRTC.framework/WebRTC")
+    for binary in "${binaries[@]}"; do
+      [[ "$(xcrun lipo -archs "$binary")" == arm64 ]]
+      xcrun vtool -show-build "$binary" | grep -Ei '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$'
+      if codesign --display "$binary" >/dev/null 2>&1; then
+        codesign --remove-signature "$binary"
+      fi
+      if codesign --display "$binary" >/dev/null 2>&1; then
+        printf '%s\n' 'An executable still has a code signature.' >&2
+        exit 3
+      fi
+    done
+    find "$app" -type d -name _CodeSignature -prune -exec rm -rf {} +
+    filename="Desklink-iPadOS-unsigned.ipa"
+    ditto -c -k --norsrc --keepParent "$stage/Payload" "$stage/$filename"
+    unzip -tq "$stage/$filename"
+    mv -f "$stage/$filename" "$work/$filename"
+    (cd "$work" && shasum -a 256 "$filename" > "$filename.sha256")
+    printf '%s\n' "$work/$filename"
+    ;;
   ipa)
     : "${DESKLINK_IPAD_TEAM_ID:?Specify the Apple signing team.}"
     : "${DESKLINK_IPAD_EXPORT_OPTIONS:?Specify the export options plist for the configured signing profile.}"
@@ -56,7 +88,7 @@ case "$mode" in
     printf '%s\n' "$work/Desklink-iPadOS.ipa"
     ;;
   *)
-    printf '%s\n' "Usage: bash $0 [ipa|simulator]" >&2
+    printf '%s\n' "Usage: bash $0 [ipa|unsigned|simulator]" >&2
     exit 64
     ;;
 esac
