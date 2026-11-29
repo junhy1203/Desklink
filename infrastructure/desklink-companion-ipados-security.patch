@@ -1,0 +1,369 @@
+--- a/server/native-auth.mjs
++++ b/server/native-auth.mjs
+@@ -101,8 +101,18 @@
+     if(path==='/api/auth/start'&&req.method==='GET'){
+       const reauth=url.searchParams.get('reauth')==='1';let prior;if(reauth)prior=await this.fromCookie(req);
+       const opener=url.searchParams.get('opener')||this.origin;if(!this.origins.has(opener))reject('permission-denied');
++      const mode=url.searchParams.get('mode');
++      let deskIpad;
++      if(mode==='desk-ipad'){
++        const challenge=url.searchParams.get('desk_challenge'),state=url.searchParams.get('desk_state');
++        const token=value=>value?.length===43&&!/[^A-Za-z0-9_-]/.test(value);
++        if(this.app!=='word'||opener!==this.origin||reauth||!token(challenge)||!token(state)
++          ||url.searchParams.getAll('desk_challenge').length!==1||url.searchParams.getAll('desk_state').length!==1)
++          reject('permission-denied');
++        deskIpad={challenge,state};
++      }
+       const state=random(),binding=random(),nonce=random(),verifier=random();
+-      const flow={binding:hash(binding),nonce,verifier,opener,redirect:url.searchParams.get('mode')==='redirect',reauthUid:prior?.user.uid||null,allowSignup:url.searchParams.get('signup')==='1'};
++      const flow={binding:hash(binding),nonce,verifier,opener,redirect:mode==='redirect',deskIpad,reauthUid:prior?.user.uid||null,allowSignup:url.searchParams.get('signup')==='1'};
+       await this.store.putFlow(hash(state),flow,this.clock()+600000);this.setCookie(res,this.flowCookie,binding,600);
+       const google=new URL('https://accounts.google.com/o/oauth2/v2/auth');
+       google.search=new URLSearchParams({client_id:this.oauth.clientId,redirect_uri:this.origin+'/api/auth/callback',response_type:'code',scope:'openid email profile',state,nonce,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256',prompt:'select_account',...(reauth?{max_age:'0'}:{})}).toString();
+@@ -121,8 +131,8 @@
+         if(this.app==='admin'&&!isAdminGoogle(payload))reject('permission-denied');
+         const user=await this.store.googleUser(payload,(this.app==='study'||flow.allowSignup)&&!flow.reauthUid);if(flow.reauthUid&&user.uid!==flow.reauthUid)reject('permission-denied','같은 계정으로 다시 인증해 주세요.');
+         const old=cookies(req)[this.cookie];if(old)await this.store.removeSession(hash(old));
+-        await this.newSession(user,res);this.popup(res,true,flow.opener,undefined,flow.redirect);
+-      }catch(error){this.popup(res,false,flow?.opener||this.origin,error.code==='account-not-found'?'등록되지 않은 Google 계정입니다. 회원가입 탭에서 동의 후 다시 시도해 주세요.':undefined,flow?.redirect);}
++        await this.newSession(user,res);this.popup(res,true,flow.opener,undefined,flow.redirect,flow.deskIpad);
++      }catch(error){this.popup(res,false,flow?.opener||this.origin,error.code==='account-not-found'?'등록되지 않은 Google 계정입니다. 회원가입 탭에서 동의 후 다시 시도해 주세요.':undefined,flow?.redirect,flow?.deskIpad);}
+       return true;
+     }
+     if(path==='/api/auth/exchange'&&req.method==='POST'){
+@@ -141,7 +151,12 @@
+     }
+     reject('not-found','지원하지 않는 로그인 요청입니다.');
+   }
+-  popup(res,ok,opener,errorMessage,redirect=false){
++  popup(res,ok,opener,errorMessage,redirect=false,deskIpad){
++    if(deskIpad){
++      const parameters=new URLSearchParams({challenge:deskIpad.challenge,ipad:deskIpad.state,...(ok?{}:{error:'1'})});
++      res.writeHead(303,{Location:'/desklink-auth/?'+parameters,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
++      res.end();return;
++    }
+     const nonce=random(),message=JSON.stringify({type:'multiserver-auth',app:this.app,ok,...(errorMessage?{message:errorMessage}:{})});
+     const destination=this.app==='admin'?(ok?'/':'/?login=failed'):this.app==='word'?'/':ok?'/account.html':'/login.html?login=failed';
+     if(redirect){res.writeHead(303,{Location:destination});res.end();return;}
+--- a/server/desk-auth.mjs
++++ b/server/desk-auth.mjs
+@@ -1,12 +1,104 @@
+ import {randomBytes,createHash} from 'node:crypto';
++
++export const DESK_ORIGIN='https://desk.junhyuk.site';
++const cookieName='__Host-MS-desk';
++const totalLimit=10000;
++const codeLifetime=60000;
++const sessionLifetime=8*3600000;
+ const random=()=>randomBytes(32).toString('base64url');
+-const hash=x=>createHash('sha256').update(x).digest('base64url');
++const hash=value=>createHash('sha256').update(value).digest('base64url');
++const token=value=>typeof value==='string'&&value.length===43&&!/[^A-Za-z0-9_-]/.test(value);
+ const fail=()=>{throw Object.assign(new Error('로그인을 다시 확인해 주세요.'),{code:'permission-denied'});};
+-const cookie=req=>Object.fromEntries((req.headers.cookie||'').split(';').map(s=>s.trim().split('=')))["__Host-MS-desk"];
+-export const DESK_ORIGIN='https://desk.junhyuk.site';
+-export function createDeskAuth(word){
++function cookie(req){
++ const prefix=cookieName+'=';
++ const values=(req.headers.cookie||'').split(';').map(part=>part.trim()).filter(part=>part.startsWith(prefix));
++ const value=values.length===1?values[0].slice(prefix.length):undefined;
++ return token(value)?value:undefined;
++}
++function googlePrincipal(principal){
++ if(principal.session.provider!=='google.com'||!principal.user.emailVerified||principal.user.mfa)fail();
++ return principal.user;
++}
++function reserve(store,uid,limit){
++ const owned=[];
++ for(const [key,value] of store)if(value.uid===uid)owned.push(key);
++ if(owned.length>=limit)store.delete(owned[0]);
++ if(store.size>=totalLimit)fail();
++}
++
++export function createDeskAuth(word,{clock=Date.now,accountSessionLimit=12,accountCodeLimit=8}={}){
+  const codes=new Map(),sessions=new Map();
+- const sweep=()=>{const now=Date.now();for(const [k,v] of codes)if(v.expires<now)codes.delete(k);for(const [k,v] of sessions)if(v.expires<now)sessions.delete(k);};
+- const auth={enabled:true,async fromCookie(req){sweep();const raw=cookie(req);const s=raw&&sessions.get(hash(raw));if(!s)fail();const p=await word.validSession(s.wordSession);if(p.session.provider!=='google.com'||!p.user.emailVerified||p.user.mfa)fail();return {...p,id:hash(raw),deskCsrf:s.csrf};},mutation(req,p){if(req.headers.origin!==DESK_ORIGIN||req.headers['x-multiserver-csrf']!==p.deskCsrf)fail();}};
+- return {auth,async issue(req,b){if(!word?.enabled||typeof b.challenge!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.challenge))fail();const p=await word.fromCookie(req);word.mutation(req,p);if(p.session.provider!=='google.com'||!p.user.emailVerified||p.user.mfa)fail();sweep();if(codes.size>=10000)fail();const code=random();codes.set(hash(code),{challenge:b.challenge,wordSession:p.id,expires:Date.now()+60000});return {code};},async exchange(req,res,b){if(req.headers.origin!==DESK_ORIGIN||typeof b.code!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.code)||typeof b.verifier!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.verifier))fail();sweep();const key=hash(b.code),item=codes.get(key);codes.delete(key);if(!item||item.challenge!==hash(b.verifier))fail();const p=await word.validSession(item.wordSession);if(p.session.provider!=='google.com'||!p.user.emailVerified||p.user.mfa)fail();if(sessions.size>=10000)fail();const raw=random(),csrf=random();sessions.set(hash(raw),{wordSession:item.wordSession,csrf,expires:Date.now()+8*3600000});res.setHeader('Set-Cookie',`__Host-MS-desk=${raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800`);return {user:{uid:p.user.uid,email:p.user.email},csrf};},async session(req){try{const p=await auth.fromCookie(req);return {user:{uid:p.user.uid,email:p.user.email},csrf:p.deskCsrf};}catch{return {user:null};}},async logout(req,res){const p=await auth.fromCookie(req);auth.mutation(req,p);sessions.delete(p.id);res.setHeader('Set-Cookie','__Host-MS-desk=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return {ok:true};}};
++ let lastSweep=-Infinity;
++ function sweep(now){
++  if(now-lastSweep<5000&&codes.size<totalLimit&&sessions.size<totalLimit)return;
++  lastSweep=now;
++  for(const [key,value] of codes)if(value.expires<=now)codes.delete(key);
++  for(const [key,value] of sessions)if(value.expires<=now)sessions.delete(key);
++ }
++ const auth={
++  enabled:true,
++  async fromCookie(req){
++   const now=clock(),raw=cookie(req);
++   sweep(now);
++   const key=raw&&hash(raw),stored=key&&sessions.get(key);
++   if(!stored)fail();
++   if(stored.expires<=now){sessions.delete(key);fail();}
++   let principal;
++   try{principal=await word.validSession(stored.wordSession);}
++   catch(error){if(error.code==='unauthenticated')sessions.delete(key);throw error;}
++   if(sessions.get(key)!==stored||stored.expires<=clock())fail();
++   if(googlePrincipal(principal).uid!==stored.uid){sessions.delete(key);fail();}
++   return {...principal,id:key,deskCsrf:stored.csrf};
++  },
++  mutation(req,principal){
++   if(req.headers.origin!==DESK_ORIGIN||req.headers['x-multiserver-csrf']!==principal.deskCsrf)fail();
++  }
++ };
++ return {
++  auth,
++  async issue(req,body){
++   if(!word?.enabled||!token(body?.challenge))fail();
++   const principal=await word.fromCookie(req);
++   word.mutation(req,principal);
++   const {uid}=googlePrincipal(principal),now=clock();
++   sweep(now);
++   reserve(codes,uid,accountCodeLimit);
++   const code=random();
++   codes.set(hash(code),{uid,challenge:body.challenge,wordSession:principal.id,expires:now+codeLifetime});
++   return {code};
++  },
++  async exchange(req,res,body){
++   if(req.headers.origin!==DESK_ORIGIN||!token(body?.code)||!token(body?.verifier))fail();
++   const now=clock(),key=hash(body.code);
++   sweep(now);
++   const item=codes.get(key);
++   codes.delete(key);
++   if(!item||item.expires<=now||item.challenge!==hash(body.verifier))fail();
++   const principal=await word.validSession(item.wordSession);
++   const {uid,email}=googlePrincipal(principal);
++   if(uid!==item.uid)fail();
++   const previous=cookie(req);
++   if(previous)sessions.delete(hash(previous));
++   reserve(sessions,uid,accountSessionLimit);
++   const raw=random(),csrf=random();
++   sessions.set(hash(raw),{uid,wordSession:item.wordSession,csrf,expires:clock()+sessionLifetime});
++   res.setHeader('Cache-Control','no-store');
++   res.setHeader('Set-Cookie',`${cookieName}=${raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetime/1000}`);
++   return {user:{uid,email},csrf};
++  },
++  async session(req){
++   try{
++    const principal=await auth.fromCookie(req);
++    return {user:{uid:principal.user.uid,email:principal.user.email},csrf:principal.deskCsrf};
++   }catch{return {user:null};}
++  },
++  async logout(req,res){
++   const principal=await auth.fromCookie(req);
++   auth.mutation(req,principal);
++   sessions.delete(principal.id);
++   res.setHeader('Cache-Control','no-store');
++   res.setHeader('Set-Cookie',`${cookieName}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
++   return {ok:true};
++  }
++ };
+ }
+--- a/server/desklink.mjs
++++ b/server/desklink.mjs
+@@ -5,6 +5,47 @@
+ const missing=()=>fail('not-found','기기가 오프라인이거나 세션이 종료됐습니다.');
+ const digest=s=>createHash('sha256').update(s).digest('hex');
+ const maxCandidates=64;
++const maxDescriptionBytes=128*1024;
++
++function description(value,type){
++ if(value?.type!==type||typeof value.sdp!=='string'||!value.sdp||value.sdp.length>120000)denied();
++ const clean={type,sdp:value.sdp};
++ if(Buffer.byteLength(JSON.stringify(clean))>maxDescriptionBytes)denied();
++ return clean;
++}
++
++function quality(value){
++ if(value===undefined)return undefined;
++ if(!value||typeof value!=='object'||Array.isArray(value))denied();
++ const clean={};
++ for(const [field,max] of Object.entries({width:8192,height:8192,fps:120,mbps:500,preset:3})){
++  const amount=value[field];
++  if(amount===undefined)continue;
++  if(!Number.isInteger(amount)||amount<0||amount>max)denied();
++  clean[field]=amount;
++ }
++ if(value.hideCursor!==undefined){
++  if(typeof value.hideCursor!=='boolean')denied();
++  clean.hideCursor=value.hideCursor;
++ }
++ return clean;
++}
++
++async function linkDevice(pool,{uid,email,verifier,name}){
++ const db=await pool.connect(),id=randomUUID();
++ let transactionError;
++ try{
++  await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
++  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('desklink-device-limit:' || $1::text, 0))",[uid]);
++  const inserted=await db.query('INSERT INTO desklink_devices (id,uid,email,name,verifier) SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM desklink_devices WHERE uid=$2)<32 ON CONFLICT(verifier) DO NOTHING RETURNING id',[id,uid,email,name,verifier]);
++  if(!inserted.rowCount)fail('already-exists','이미 등록됐거나 계정의 기기 수 제한에 도달했습니다.');
++  await db.query('COMMIT');
++  return {id};
++ }catch(error){
++  try{await db.query('ROLLBACK');}catch(rollbackError){transactionError=rollbackError;}
++  throw error;
++ }finally{db.release(transactionError);}
++}
+ 
+ function iceConfig(){
+  const iceServers=[{urls:['stun:stun.l.google.com:19302']}];
+@@ -64,18 +105,16 @@
+    return {candidates:[...s.viewerCandidates.values()]};
+   }
+   if(action==='end'){sessions.delete(s.id);return {}}
+-  if(b.answer?.type!=='answer'||typeof b.answer.sdp!=='string'||b.answer.sdp.length>120000)denied();
+-  s.answer=b.answer;return {};
++  s.answer=description(b.answer,'answer');return {};
+  }
+  if(!auth?.enabled)fail('unavailable','로그인이 준비되지 않았습니다.');
+  const principal=await auth.fromCookie(req);auth.mutation(req,principal);
+  if(principal.session.provider!=='google.com'||!principal.user.emailVerified||principal.user.mfa)denied();
+  const {uid,email}=principal.user;await table();
+  if(action==='link'){
+-  if(!/^[0-9a-f]{64}$/.test(b.verifier)||typeof b.name!=='string'||!b.name.trim()||b.name.length>100)denied();
+-  const id=randomUUID();
+-  const result=await db.pool.query('INSERT INTO desklink_devices (id,uid,email,name,verifier) SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM desklink_devices WHERE uid=$2)<32 ON CONFLICT(verifier) DO NOTHING RETURNING id',[id,uid,email,b.name.trim(),b.verifier]);
+-  if(!result.rowCount)fail('already-exists','이미 등록됐거나 계정의 기기 수 제한에 도달했습니다.');return {id};
++  if(typeof b.verifier!=='string'||b.verifier.length!==64||/[^0-9a-f]/.test(b.verifier)
++   ||typeof b.name!=='string'||!b.name.trim()||b.name.length>100)denied();
++  return linkDevice(db.pool,{uid,email,verifier:b.verifier,name:b.name.trim()});
+  }
+  if(action==='list'){const rows=(await db.pool.query('SELECT id,name,favorite FROM desklink_devices WHERE uid=$1 ORDER BY created_at',[uid])).rows;return {email,devices:rows.map(d=>({...d,os:'Windows',online:online.has(d.id)}))}}
+  if(action==='favorite'){
+@@ -91,10 +130,14 @@
+   if(!online.has(b.device))missing();
+   if(action==='ice-config')return iceConfig();
+   if(byDevice(b.device))fail('already-exists','기기가 다른 연결을 처리하고 있습니다.');
+-  if(b.offer?.SDP?.type!=='offer'||typeof b.offer.SDP.sdp!=='string'||b.offer.SDP.sdp.length>120000)denied();
++  const offer={SDP:description(b.offer?.SDP,'offer'),trickle:b.offer.trickle===true,quality:quality(b.offer.quality)};
++  if(b.offer.version!==undefined){
++   if(b.offer.version!==1)denied();
++   offer.version=1;
++  }
+   const id=randomUUID(),now=Date.now();
+-  const candidates=b.offer.trickle===true?{hostCandidates:new Map(),viewerCandidates:new Map()}:{};
+-  sessions.set(id,{id,uid,device:b.device,offer:b.offer,created:now,seen:now,...candidates});return {session:id}
++  const candidates=offer.trickle?{hostCandidates:new Map(),viewerCandidates:new Map()}:{};
++  sessions.set(id,{id,uid,device:b.device,offer,created:now,seen:now,...candidates});return {session:id}
+  }
+  const s=sessions.get(b.session);if(!s||s.uid!==uid)missing();
+  if(action==='close'){sessions.delete(s.id);return {}}
+--- a/server/word-api.mjs
++++ b/server/word-api.mjs
+@@ -25,13 +25,17 @@
+   }
+   return value;
+ }
+-async function body(req) {
++async function body(req, limit=2*1024*1024) {
+   if (!req.headers['content-type']?.startsWith('application/json')) fail('invalid-argument','JSON 요청이 필요합니다.');
++  if(Number(req.headers['content-length'])>limit)fail('resource-exhausted','요청이 너무 큽니다.');
+   let n=0; const chunks=[];
+-  for await (const c of req) { n += c.length; if (n > 2*1024*1024) fail('resource-exhausted','요청이 너무 큽니다.'); chunks.push(c); }
++  for await (const c of req) { n += c.length; if (n > limit) fail('resource-exhausted','요청이 너무 큽니다.'); chunks.push(c); }
+   try { const v=JSON.parse(Buffer.concat(chunks)); if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error(); return v; }
+   catch { fail('invalid-argument','잘못된 요청입니다.'); }
+ }
++const deskBody=(req,path)=>body(req,[
++ '/api/desklink/offer','/api/desklink/answer','/api/desklink/state','/api/desklink/host-ice'
++].includes(path)?256*1024:4096);
+ export function createWordApi({db, verifyToken, ai, allowedOrigins = [],publicConfig={studyApiBase:'https://api.junhyuk.site',studyWebBase:'https://study.junhyuk.site'},nativeAuth,nativeAuthError}) {
+   const metrics=createPerformanceMonitor(db);
+   const deskAuth=createDeskAuth(nativeAuth);
+@@ -49,18 +53,18 @@
+       const deskHost=req.headers.host===new URL(DESK_ORIGIN).host;
+       if(deskHost){
+         if(req.method==='GET'&&path==='/api/desk-auth/session'){send(res,200,await deskAuth.session(req));return;}
+-        if(req.method==='POST'&&path==='/api/desk-auth/exchange'){send(res,200,await deskAuth.exchange(req,res,await body(req)));return;}
++        if(req.method==='POST'&&path==='/api/desk-auth/exchange'){send(res,200,await deskAuth.exchange(req,res,await deskBody(req,path)));return;}
+         if(req.method==='POST'&&path==='/api/desk-auth/logout'){send(res,200,await deskAuth.logout(req,res));return;}
+-        if(req.method==='POST'&&path.startsWith('/api/desklink/')){send(res,200,await desklink.handle(path,req,await body(req)));return;}
++        if(req.method==='POST'&&path.startsWith('/api/desklink/')){send(res,200,await desklink.handle(path,req,await deskBody(req,path)));return;}
+         fail('not-found','경로를 찾을 수 없습니다.');
+       }
+-      if(path==='/api/desk-auth/issue'&&req.method==='POST'&&req.headers.host===new URL(nativeAuth.origin).host){send(res,200,await deskAuth.issue(req,await body(req)));return;}
++      if(path==='/api/desk-auth/issue'&&req.method==='POST'&&nativeAuth&&req.headers.host===new URL(nativeAuth.origin).host){send(res,200,await deskAuth.issue(req,await deskBody(req,path)));return;}
+       if(nativeAuth&&await nativeAuth.handle(req,res))return;
+       const origin = req.headers.origin;
+       if (origin && !origins.has(origin)) fail('permission-denied','허용되지 않은 사이트입니다.');
+       if (origin) { res.setHeader('Access-Control-Allow-Origin',origin); res.setHeader('Vary','Origin'); }
+       if (req.method === 'OPTIONS') { res.writeHead(204,{'Access-Control-Allow-Methods':'POST, GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type'}); res.end(); return; }
+-      if(path.startsWith('/api/desklink/') && req.method==='POST'){send(res,200,await desklink.handle(path,req,await body(req)));return;}
++      if(path.startsWith('/api/desklink/') && req.method==='POST'){send(res,200,await desklink.handle(path,req,await deskBody(req,path)));return;}
+       if (req.method === 'GET' && path === '/health') { await db.pool.query('SELECT 1'); send(res,200,{ok:true,backend:'postgresql',service:'word',nativeAuth:!!nativeAuth?.enabled,nativeAuthError:nativeAuthError||null,performance:metrics.summary()}); return; }
+       if (req.method === 'GET' && path === '/api/v1/config') { send(res,200,publicConfig); return; }
+       if (req.method !== 'POST') fail('not-found','경로를 찾을 수 없습니다.');
+--- a/server/config.mjs
++++ b/server/config.mjs
+@@ -82,7 +82,7 @@
+   const clipContent=enabled.study?`handle /api/clip* {\n ${proxy(config.studyPort)}\n }\n handle {\n header {\n Cache-Control "no-cache"\n Content-Security-Policy "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"\n }\n ${web('clip')}\n }`:'respond "Clip stopped" 503';
+   // Revalidate app code so a protocol update cannot reuse incompatible modules.
+   const studyCode='@studyCode {\n path / *.html *.js *.mjs *.css\n not path /assets/*\n }\n header @studyCode {\n Cache-Control "no-cache"\n CDN-Cache-Control "no-store"\n Cloudflare-CDN-Cache-Control "no-store"\n }\n @immutable path /assets/*\n header @immutable Cache-Control "public, max-age=31536000, immutable"\n';
+-  const wordBridgeHeaders='@deskAuthBridge path /desklink-auth /desklink-auth/*\n header @deskAuthBridge {\n X-Frame-Options DENY\n Content-Security-Policy "frame-ancestors \'none\'"\n }\n';
++  const wordBridgeHeaders='@desklinkPages path /desklink /desklink/* /desklink-auth /desklink-auth/*\n header @desklinkPages {\n X-Frame-Options DENY\n Content-Security-Policy "frame-ancestors \'none\'"\n Referrer-Policy no-referrer\n }\n @deskAuthDocument path /desklink-auth /desklink-auth/\n header @deskAuthDocument Cache-Control "no-store"\n';
+   const preview=(name,port)=>`http://127.0.0.1:${port} {\n bind 127.0.0.1\n ${enabled[name]?name==='page'?web('m-page'):`handle /api/* {\n reverse_proxy 127.0.0.1:${config[name+'Port']}\n }\n handle {\n ${studyCode}${web(name)}\n }`:'respond "Service stopped" 503'}\n}\n`;
+   const local=preview('study',config.controlPort+3)+preview('word',config.controlPort+4)+preview('page',config.controlPort+5)+
+     `http://clip.localhost:${config.controlPort+3} {\n bind 127.0.0.1\n ${enabled.study?web('clip'):'respond "Clip stopped" 503'}\n}\n`;
+--- a/apps/word/web/desklink-auth/bridge.js
++++ b/apps/word/web/desklink-auth/bridge.js
+@@ -1,17 +1,21 @@
+ const message=document.querySelector('#message'),login=document.querySelector('#login'),retry=document.querySelector('#retry');
+ const params=new URL(location.href).searchParams,challenge=params.get('challenge');
+ const androidState=params.get('android');
++const ipadState=params.get('ipad');
++const nativeState=androidState??ipadState;
++const token=value=>value?.length===43&&!/[^A-Za-z0-9_-]/.test(value);
+ const handoff=document.querySelector('#handoff');
+ let nativeReady=false;
+-let requireSwitch=params.get('switch')==='1',popup=null;
++let requireSwitch=params.get('switch')==='1'||(ipadState!==null&&params.has('error')),popup=null;
+ async function run(){
+  try{
+-  if(!/^[A-Za-z0-9_-]{43}$/.test(challenge||''))throw Error('로그인 요청이 올바르지 않습니다.');
+-  if(androidState!==null&&!/^[A-Za-z0-9_-]{43}$/.test(androidState))throw Error('앱 로그인 요청이 올바르지 않습니다.');
++  if(!token(challenge)||params.getAll('challenge').length!==1)throw Error('로그인 요청이 올바르지 않습니다.');
++  if((androidState!==null&&ipadState!==null)||(nativeState!==null&&!token(nativeState)))
++   throw Error('앱 로그인 요청이 올바르지 않습니다.');
+   if(requireSwitch){message.textContent='사용할 Google 계정을 선택해 주세요.';login.hidden=false;return;}
+   const session=await (await fetch('/api/auth/session',{cache:'no-store'})).json();
+   if(!session.user){message.textContent='Desklink에 사용할 Google 계정으로 로그인해 주세요.';login.hidden=false;return;}
+-  if(androidState&&!nativeReady){
++  if(nativeState&&!nativeReady){
+    message.textContent=session.user.email+' 계정으로 Desklink 앱에 연결합니다.';
+    handoff.textContent='Desklink 앱에서 계속';
+    handoff.hidden=false;
+@@ -20,9 +24,11 @@
+   const response=await fetch('/api/desk-auth/issue',{method:'POST',headers:{'Content-Type':'application/json','X-MultiServer-CSRF':session.csrf},body:JSON.stringify({challenge})});
+   if(!response.ok)throw Error('Google 계정 인증을 확인해 주세요.');
+   const {code}=await response.json();
+-  if(androidState){
+-   if(!/^[A-Za-z0-9_-]{43}$/.test(code))throw Error('앱 로그인 응답을 확인할 수 없습니다.');
+-   handoff.href='intent://callback?code='+code+'&state='+androidState+'#Intent;scheme=desklink-auth;package=site.junhyuk.desklink;end';
++  if(nativeState){
++   if(!token(code))throw Error('앱 로그인 응답을 확인할 수 없습니다.');
++   const query='code='+code+'&state='+nativeState;
++   handoff.href=ipadState?'desklink-ipad-auth://callback?'+query:
++    'intent://callback?'+query+'#Intent;scheme=desklink-auth;package=site.junhyuk.desklink;end';
+    handoff.textContent='Desklink 앱으로 돌아가기';
+    message.textContent='인증을 완료했습니다. 1분 안에 Desklink 앱으로 돌아가세요.';
+    return;
+@@ -30,7 +36,16 @@
+   location.replace('https://desk.junhyuk.site/?code='+encodeURIComponent(code));
+  }catch(e){message.textContent=e.message||'로그인을 완료하지 못했습니다.';retry.hidden=false;login.hidden=false;}
+ }
+-login.onclick=()=>{popup=window.open('/api/auth/start?signup=1','desk-google-login','width=500,height=700');if(!popup)message.textContent='팝업을 허용한 후 다시 시도해 주세요.';};
++login.onclick=()=>{
++ if(ipadState){
++  if(!token(challenge)||!token(ipadState)||androidState!==null)return;
++  const input=new URLSearchParams({signup:'1',mode:'desk-ipad',desk_challenge:challenge,desk_state:ipadState});
++  location.replace('/api/auth/start?'+input);
++  return;
++ }
++ popup=window.open('/api/auth/start?signup=1','desk-google-login','width=500,height=700');
++ if(!popup)message.textContent='팝업을 허용한 후 다시 시도해 주세요.';
++};
+ window.addEventListener('message',e=>{if(popup&&e.source===popup&&e.origin===location.origin&&e.data?.type==='multiserver-auth'&&e.data.app==='word'){if(e.data.ok){popup=null;requireSwitch=false;login.hidden=true;run();}else message.textContent=e.data.message||'로그인을 완료하지 못했습니다.';}});
+ retry.onclick=()=>{retry.hidden=true;run();};run();
+ handoff.onclick=e=>{if(!handoff.hasAttribute('href')){e.preventDefault();nativeReady=true;run();}};

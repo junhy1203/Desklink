@@ -46,7 +46,7 @@ jobs:
           device="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | sort_by(.key) | reverse[] | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")) | .value[] | select(.name == "iPad (A16)")] | first | .udid')"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl status_bar "$device" override --time '9:41' --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+          xcrun simctl status_bar "$device" override --time '9:41' --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100
           xcrun simctl install "$device" build/ipad/derived/Build/Products/Debug-iphonesimulator/Desklink.app
           xcrun simctl ui "$device" appearance dark
           launch="$(xcrun simctl launch "$device" site.junhyuk.desklink.ipad -desklink.theme system)"

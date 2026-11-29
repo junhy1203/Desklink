@@ -123,7 +123,7 @@ struct DesklinkRemoteView: View {
                 Spacer()
                 Button { panel = false; textFocused = false } label: {
                     Image(systemName: "xmark").frame(width: 48, height: 48)
-                }.accessibilityLabel("세션 설정 닫기")
+                }.keyboardShortcut(.cancelAction).accessibilityLabel("세션 설정 닫기")
             }.padding(.horizontal, 14)
             Divider()
             ScrollView {

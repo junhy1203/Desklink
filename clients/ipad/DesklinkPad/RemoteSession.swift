@@ -96,6 +96,7 @@ final class RemoteSession: NSObject, ObservableObject {
     private var socket: URLSessionWebSocketTask?
     private var work: Task<Void, Never>?
     private var stats: Task<Void, Never>?
+    private var recovery: Task<Void, Never>?
     private var cloudSession: String?
     private var candidates: [SignalCandidate] = []
     private var received = Set<SignalCandidate>()
@@ -296,8 +297,10 @@ final class RemoteSession: NSObject, ObservableObject {
         generation += 1
         work?.cancel()
         stats?.cancel()
+        recovery?.cancel()
         work = nil
         stats = nil
+        recovery = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         socketTransport?.invalidateAndCancel()
@@ -333,8 +336,21 @@ final class RemoteSession: NSObject, ObservableObject {
         guard size.width > 0, size.height > 0 else { return }
         mediaSize = size
         receivedVideo = true
-        status = "연결됨"
+        if let state = peer?.iceConnectionState, state == .connected || state == .completed {
+            status = "연결됨"
+        }
         if stats == nil { startStatistics() }
+    }
+
+    private func beginRecovery() {
+        status = "네트워크 재연결 중"
+        guard recovery == nil else { return }
+        recovery = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 8_000_000_000)
+            } catch { return }
+            self?.fail("호스트와 연결을 복구할 수 없습니다.")
+        }
     }
 
     private func startStatistics() {
@@ -431,8 +447,11 @@ extension RemoteSession: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
             guard let self, self.peer === pc else { return }
             switch state {
             case .failed, .closed: self.fail("호스트와 연결이 끊겼습니다.")
-            case .disconnected: self.status = "네트워크 재연결 중"
-            case .connected, .completed: self.status = self.receivedVideo ? "연결됨" : "영상 수신 대기"
+            case .disconnected: self.beginRecovery()
+            case .connected, .completed:
+                self.recovery?.cancel()
+                self.recovery = nil
+                self.status = self.receivedVideo ? "연결됨" : "영상 수신 대기"
             default: break
             }
         }
