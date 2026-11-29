@@ -22,6 +22,21 @@ struct DesklinkMark: View {
     }
 }
 
+private struct DesklinkPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .background(Color(red: 30/255, green: 98/255, blue: 216/255), in: RoundedRectangle(cornerRadius: 8))
+            .opacity(enabled ? configuration.isPressed ? 0.82 : 1 : 0.45)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
 struct DesklinkHome: View {
     private enum Page: String, CaseIterable, Identifiable {
         case devices = "내 컴퓨터", favorites = "즐겨찾기", settings = "설정"
@@ -133,7 +148,7 @@ struct DesklinkHome: View {
                 }.accessibilityLabel("계정 프로필").disabled(directory.authenticating)
             } else {
                 Button("Google로 로그인") { directory.signIn() }
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(directory.authenticating)
+                    .buttonStyle(DesklinkPrimaryButtonStyle()).disabled(directory.authenticating)
             }
         }
         .padding(.horizontal, 20)
@@ -215,8 +230,8 @@ struct DesklinkHome: View {
             Button {
                 target = .cloud(device)
             } label: {
-                Text("연결").fontWeight(.semibold).frame(minHeight: 32)
-            }.buttonStyle(.borderedProminent).disabled(!device.online)
+                Text("연결")
+            }.buttonStyle(DesklinkPrimaryButtonStyle()).disabled(!device.online)
         }.padding(10).background(palette.card, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line))
     }

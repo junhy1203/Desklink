@@ -55,7 +55,7 @@ jobs:
           kill -0 "${launch##*: }"
           xcrun simctl io "$device" screenshot build/ipad/dashboard-dark.png
           xcrun simctl ui "$device" appearance light
-          sleep 1
+          sleep 2
           xcrun simctl io "$device" screenshot build/ipad/dashboard-light.png
       - name: Preserve build result
         if: always()
