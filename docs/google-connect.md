@@ -33,7 +33,7 @@ MultiServer Word HTTPS 오리진의 기존 Google OAuth, httpOnly 세션, CSRF �
 
 Desk 전용 세션은 Word에서 받은 60초짜리 일회용 코드와 로그인을 시작한 탭의 PKCE verifier를 교환해 생성한다. Word와 Desk는 각각 호스트 전용 쿠키를 사용한다. PC 등록을 시작했다면 로그인 후 등록 화면으로 돌아온다.
 
-호스트 전원·로그인된 Windows 데스크톱·호스트 앱 실행이 필요하다. 인터넷 연결은 기본적으로 ICE/STUN 직접 연결을 사용한다. 최신 Windows 앱과 웹 클라이언트는 연결 승인을 받는 동안에도 늦게 발견한 후보를 전달한다. 관리자가 자체 coturn을 보유한 경우 서버 환경에 `DESKLINK_TURN_URLS`와 `DESKLINK_TURN_SECRET`을 함께 설정하면 인증된 기기와 수신기에 한 시간짜리 중계 자격 증명을 발급한다. 기본 배포는 중계 서비스를 사용하지 않는다. 직접 연결을 차단하는 NAT나 방화벽에서는 다른 네트워크 또는 중계 구성이 필요하다.
+호스트 전원·로그인된 Windows 데스크톱·호스트 앱 실행이 필요하다. 인터넷 연결은 ICE/STUN 직접 연결을 우선한다. Windows 앱과 웹 클라이언트는 연결 승인을 받는 동안에도 늦게 발견한 후보를 전달한다. 운영 서버에 TURN을 설정하면 직접 연결이 막힌 네트워크에서 중계 후보를 사용할 수 있다. `DESKLINK_TURN_URLS`와 `DESKLINK_TURN_SECRET`이 함께 구성된 서버는 인증된 기기와 수신기에 한 시간짜리 중계 자격 증명을 발급한다. [Windows TURN 운영](turn.md)
 
 ## 관련 소스
 

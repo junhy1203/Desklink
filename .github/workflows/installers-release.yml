@@ -59,6 +59,7 @@ jobs:
           cmake --build build/native --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item build/native/Release/desk-input.exe build/desk-input.exe
+          Copy-Item build/native/Release/desk-capture.exe build/desk-capture.exe
           Set-Location server
           go test ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

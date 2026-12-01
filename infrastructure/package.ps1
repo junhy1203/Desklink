@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$WebDestination,
     [string]$HostExecutable,
+    [string]$CaptureExecutable,
     [string]$AndroidApk,
     [switch]$WindowsInstaller,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.3'
@@ -11,11 +12,13 @@ $root=Split-Path $PSScriptRoot
 $stage=Join-Path $root ('build\package-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path "$stage\build","$stage\clients\web",$WebDestination -Force
 if(!$HostExecutable){$HostExecutable=Join-Path $root 'DesklinkHost.exe'}
+if(!$CaptureExecutable){$CaptureExecutable=Join-Path $root 'build\desk-capture.exe'}
 Copy-Item -LiteralPath $HostExecutable -Destination "$stage\DesklinkHost.exe"
 & "$PSScriptRoot\build-dashboard.ps1"
 Copy-Item -LiteralPath "$root\build\desktop" -Destination "$stage\build" -Recurse
 Copy-Item -LiteralPath "$PSScriptRoot\Prepare-VirtualMonitors.ps1" -Destination $stage
 Copy-Item -LiteralPath "$root\build\desk-input.exe" -Destination "$stage\build"
+Copy-Item -LiteralPath $CaptureExecutable -Destination "$stage\build\desk-capture.exe"
 & "$PSScriptRoot\gamepad-runtime.ps1"
 Copy-Item -LiteralPath "$root\build\ViGEmClient.dll","$root\host\ViGEm-LICENSE.txt" -Destination "$stage\build"
 Copy-Item -LiteralPath "$root\clients\web\dist" -Destination "$stage\clients\web" -Recurse

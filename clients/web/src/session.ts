@@ -170,21 +170,29 @@ export class Session {
     const trickle = onlineApp;
     const localCandidates: RTCIceCandidateInit[] = [];
     let notifyCandidate: (() => void) | undefined;
+    let relayCandidate = false;
+    let relayError: number | undefined;
     const connectionFailure = () => {
       const relayConfigured = pc.getConfiguration().iceServers?.some(({ urls }) =>
         (typeof urls === "string" ? [urls] : urls).some(url => /^turns?:/i.test(url)),
       );
-      return "호스트 응답을 받았지만 원격 연결을 열지 못했습니다. " +
-        (relayConfigured ? "네트워크를 확인하고 다시 시도하세요." :
-          "TURN 중계가 설정되어 있지 않습니다. 다른 네트워크에서 다시 시도하세요.");
+      const reason = !relayConfigured ? "TURN 중계가 설정되어 있지 않습니다." :
+        relayCandidate ? "TURN 경로를 찾았지만 두 기기 사이에서 연결되지 않았습니다." :
+        "이 기기에서 TURN 중계에 연결하지 못했습니다.";
+      const code = relayConfigured && !relayCandidate && relayError ? ` (ICE ${relayError})` : "";
+      return `호스트 승인 후 원격 연결에 실패했습니다. ${reason}${code}`;
     };
     let answered = false;
     let connected = false;
     pc.onicecandidate = ({ candidate }) => {
       if (candidate?.candidate && localCandidates.length < 64) {
+        if (candidate.type === "relay") relayCandidate = true;
         localCandidates.push(candidate.toJSON());
         notifyCandidate?.();
       }
+    };
+    pc.onicecandidateerror = (event) => {
+      if (/^turns?:/i.test(event.url)) relayError = event.errorCode;
     };
     const tr = pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });

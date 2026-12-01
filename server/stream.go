@@ -18,6 +18,7 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -222,11 +223,21 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err != nil {
 		return err
 	}
+	keyframes := make(chan struct{}, 1)
 	go func() {
-		buf := make([]byte, 1500)
 		for {
-			if _, _, err := sender.Read(buf); err != nil {
+			feedback, _, err := sender.ReadRTCP()
+			if err != nil {
 				return
+			}
+			for _, packet := range feedback {
+				switch packet.(type) {
+				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+					select {
+					case keyframes <- struct{}{}:
+					default:
+					}
+				}
 			}
 		}
 	}()
@@ -376,26 +387,44 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err = send(map[string]any{"answer": pc.LocalDescription()}); err != nil {
 		return err
 	}
-	return sendVideo(ctx, track, displays, q, updates, ready)
+	return sendVideo(ctx, track, displays, q, updates, ready, keyframes)
 }
-func capture(ctx context.Context, track rtpWriter, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
+func captureCommand(ctx context.Context, cmd *exec.Cmd, keyframes <-chan struct{}, read func(io.Reader) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	output, revision, err := displays.captureOutput(ctx)
-	if err != nil {
-		return err
-	}
 	// The encoder's job owns the complete process tree. Let it handle
 	// cancellation once instead of racing it against Cmd.Cancel.
-	cmd := exec.Command(*ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Stderr = log.Writer()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
+	defer pipe.Close()
+	var control io.WriteCloser
+	if keyframes != nil {
+		control, err = cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		defer control.Close()
+	}
 	if err = cmd.Start(); err != nil {
 		return err
+	}
+	if control != nil {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-keyframes:
+					if _, err := io.WriteString(control, "I"); err != nil {
+						return
+					}
+				}
+			}
+		}()
 	}
 	job, err := ownEncoder(cmd.Process.Pid)
 	if err != nil {
@@ -413,11 +442,7 @@ func capture(ctx context.Context, track rtpWriter, started time.Time, displays *
 		_ = pipe.Close()
 		close(encoderStopped)
 	}()
-	var sequence uint16
-	err = forwardAVC(pipe, track, &sequence, started, func() {
-		ready <- time.Now()
-		displays.activate(revision, output.handle)
-	})
+	err = read(pipe)
 	stop()
 	<-encoderStopped
 	if waitErr := cmd.Wait(); waitErr != nil && err == io.EOF {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/pion/rtp"
-	"github.com/pion/webrtc/v4"
 	"log"
 	"math"
 	"strconv"
+	"sync/atomic"
 	"time"
+
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
 )
 
 type Quality struct {
@@ -48,12 +50,7 @@ func (q Quality) args(d display) []string {
 		cursor = 0
 	}
 	source := fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d", d.handle, q.FPS, cursor)
-	ratio := 1.0
-	if q.Width > 0 {
-		ratio = math.Min(1, math.Min(float64(q.Width)/float64(d.width), float64(q.Height)/float64(d.height)))
-	}
-	w := max(2, int(math.Round(float64(d.width)*ratio/2))*2)
-	h := max(2, int(math.Round(float64(d.height)*ratio/2))*2)
+	w, h := q.captureSize(d)
 	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect:dup_frames=1", w, h)
 	// Fill missed capture intervals at the requested cadence before encoding.
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source,
@@ -67,6 +64,16 @@ func (q Quality) args(d display) []string {
 		args = append(args, "-spatial-aq", "1")
 	}
 	return append(args, "-an", "-c:v", "h264_nvenc", "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-profile:v", "baseline", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
+}
+
+func (q Quality) captureSize(d display) (int, int) {
+	ratio := 1.0
+	if q.Width > 0 {
+		ratio = math.Min(1, math.Min(float64(q.Width)/float64(d.width), float64(q.Height)/float64(d.height)))
+	}
+	w := max(2, int(math.Round(float64(d.width)*ratio/2))*2)
+	h := max(2, int(math.Round(float64(d.height)*ratio/2))*2)
+	return w, h
 }
 func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, last Quality, updates chan Quality) {
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
@@ -187,12 +194,30 @@ func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
 }
 
 type videoCapture struct {
-	stop    context.CancelFunc
-	done    <-chan error
-	ready   <-chan time.Time
-	staged  <-chan struct{}
-	gate    chan struct{}
-	handoff chan struct{}
+	stop         context.CancelFunc
+	done         <-chan error
+	ready        <-chan time.Time
+	staged       <-chan struct{}
+	gate         chan struct{}
+	handoff      chan struct{}
+	keyframes    chan struct{}
+	lastKeyframe time.Time
+	native       atomic.Bool
+}
+
+func (p *videoCapture) requestKeyframe() bool {
+	if !p.native.Load() {
+		return false
+	}
+	if time.Since(p.lastKeyframe) < 250*time.Millisecond {
+		return true
+	}
+	select {
+	case p.keyframes <- struct{}{}:
+		p.lastKeyframe = time.Now()
+	default:
+	}
+	return true
 }
 
 func (p *videoCapture) close() {
@@ -212,10 +237,11 @@ func (p *videoCapture) finishFrame() {
 	}
 }
 
-func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality, peerReady <-chan struct{}) error {
+func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality, peerReady, keyframes <-chan struct{}) error {
 	clock := new(videoClock)
 	start := time.Now()
-	begin := func(q Quality, standby bool) *videoCapture {
+	backend := newCaptureBackend()
+	begin := func(q Quality, standby, overlap bool) *videoCapture {
 		child, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		ready := make(chan time.Time, 1)
@@ -228,11 +254,12 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 		writer := &capturePublisher{ctx: child, out: track, clock: clock, gate: gate, staged: staged, handoff: handoff,
 			pacer: &videoPacer{bytesPerSecond: int64(q.Mbps) * 200000},
 		}
-		go func() { done <- capture(child, writer, start, displays, q, ready) }()
-		return &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, handoff: handoff}
+		capture := &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, handoff: handoff, keyframes: make(chan struct{}, 1)}
+		go func() { done <- backend.capture(child, writer, start, displays, q, capture, ready, overlap) }()
+		return capture
 	}
 	// Warm up capture during ICE and DTLS without publishing before connection.
-	current := begin(q, true)
+	current := begin(q, true, false)
 	connectionTimer := time.NewTimer(20 * time.Second)
 	select {
 	case <-ctx.Done():
@@ -249,7 +276,7 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 	failures := 0
 	for {
 		if current == nil {
-			current = begin(q, false)
+			current = begin(q, false, false)
 		}
 		select {
 		case <-ctx.Done():
@@ -258,10 +285,16 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 		case next := <-updates:
 			if next == q {
 				log.Print("receiver requested video refresh")
+				if current.requestKeyframe() {
+					continue
+				}
 			} else {
 				log.Printf("receiver changed video settings: %dx%d, %d FPS, %d Mbps, P%d", next.Width, next.Height, next.FPS, next.Mbps, next.Preset)
 			}
 			q = next
+		case <-keyframes:
+			current.requestKeyframe()
+			continue
 		case <-displays.changed:
 		case err := <-current.done:
 			current.stop()
@@ -295,7 +328,7 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			continue
 		}
 		failures = 0
-		next := begin(q, true)
+		next := begin(q, true, true)
 		timer := time.NewTimer(1500 * time.Millisecond)
 		select {
 		case <-ctx.Done():

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 )
@@ -14,6 +17,36 @@ type packetCapture struct{ packets []*rtp.Packet }
 func (c *packetCapture) WriteRTP(p *rtp.Packet) error {
 	c.packets = append(c.packets, p.Clone())
 	return nil
+}
+
+func TestNativeAccessUnits(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString("DLV1")
+	writeFrame := func(data []byte, micros uint64) {
+		var header [12]byte
+		binary.LittleEndian.PutUint32(header[:4], uint32(len(data)))
+		binary.LittleEndian.PutUint64(header[4:], micros)
+		input.Write(header[:])
+		input.Write(data)
+	}
+	writeFrame([]byte{0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xfe, 0, 0, 0, 1, 0x65, 0xff}, 101)
+	second := append([]byte{0, 0, 1, 0x41}, bytes.Repeat([]byte{0xff}, 1400)...)
+	writeFrame(second, 33434)
+	sink := new(packetCapture)
+	var sequence uint16
+	var publishing, ready int
+	err := forwardNativeAVC(&input, sink, &sequence, time.Now(), func() { publishing++ }, func() { ready++ })
+	if !errors.Is(err, io.EOF) || publishing != 1 || ready != 1 || len(sink.packets) != 5 {
+		t.Fatalf("native access units: %v, callbacks %d/%d, %d packets", err, publishing, ready, len(sink.packets))
+	}
+	for i, packet := range sink.packets {
+		if packet.SequenceNumber != uint16(i+1) || packet.Marker != (i == 2 || i == 4) {
+			t.Fatalf("fragment %d has sequence %d and marker %t", i, packet.SequenceNumber, packet.Marker)
+		}
+	}
+	if got := sink.packets[3].Timestamp - sink.packets[2].Timestamp; got != 2999 {
+		t.Fatalf("33,333 µs in RTP ticks: %d", got)
+	}
 }
 
 func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
