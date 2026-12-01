@@ -1,4 +1,4 @@
-import { cloud, onlineApp, settings, defaults, DeviceBusy, SignalingUnavailable, type Options } from "./cloud";
+import { cloud, onlineApp, settings, defaults, DeviceBusy, CloudSessionEnded, SignalingUnavailable, type Options } from "./cloud";
 export type ConnectionChoice = "view" | "replace" | "cancel";
 export type Metrics = {
   fps?: number;
@@ -66,6 +66,7 @@ export class Session {
     maxRetransmits: 0,
   });
   private pendingPointer?: { x: number; y: number };
+  private gameMotion = { x: 0, y: 0, timer: 0 };
   private soundChannel = this.pc.createDataChannel("sound");
   private tools = this.pc.createDataChannel("session-tools");
   gamepad(state: ArrayBuffer) {
@@ -91,7 +92,13 @@ export class Session {
         fail(Error("호스트 응답 시간이 초과되었습니다."));
       }, action==="virtual-count" ? 22000 : action==="select-output" ? 12000 : 7000);
       this.pending.set(id, { done, fail, timer });
-      this.tools.send(JSON.stringify({ id, action, enabled, text }));
+      try {
+        this.tools.send(JSON.stringify({ id, action, enabled, text }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        fail(error instanceof Error ? error : Error("호스트에 요청을 보내지 못했습니다."));
+      }
     });
   }
   private player = new Audio();
@@ -109,6 +116,7 @@ export class Session {
   private timer?: number;
   private statsTimer?: number;
   private measuring = false;
+  private connectionTimer?: number;
   private disconnectTimer?: number;
   private touchAckTimer?:number;
   private prev?: {
@@ -132,6 +140,7 @@ export class Session {
     private switchState: (action: string, enabled: boolean) => void,
     private touchStatus:(status:string)=>void,
     private hostName: (name: string) => void,
+    private imeStatus: (status: string) => void,
   ) {
     this.motion.bufferedAmountLowThreshold = 64;
     this.motion.onbufferedamountlow = () => {
@@ -158,22 +167,24 @@ export class Session {
       else req.fail(Error(msg.text || "호스트에서 요청을 처리하지 못했습니다."));
     };
     const pc = this.pc;
-    let trickle = false;
-    if (onlineApp) {
-      this.status("인증 및 연결 설정 확인 중");
-      const config = await cloud("ice-config", { device: code });
-      if (this.closed) return;
-      pc.setConfiguration({ iceServers: config.iceServers });
-      trickle = true;
-    }
+    const trickle = onlineApp;
     const localCandidates: RTCIceCandidateInit[] = [];
-    let offerReady: (() => void) | undefined;
-    const needsPublicCandidate = !!pc.getConfiguration().iceServers?.length;
+    let notifyCandidate: (() => void) | undefined;
+    const connectionFailure = () => {
+      const relayConfigured = pc.getConfiguration().iceServers?.some(({ urls }) =>
+        (typeof urls === "string" ? [urls] : urls).some(url => /^turns?:/i.test(url)),
+      );
+      return "호스트 응답을 받았지만 원격 연결을 열지 못했습니다. " +
+        (relayConfigured ? "네트워크를 확인하고 다시 시도하세요." :
+          "TURN 중계가 설정되어 있지 않습니다. 다른 네트워크에서 다시 시도하세요.");
+    };
+    let answered = false;
+    let connected = false;
     pc.onicecandidate = ({ candidate }) => {
-      if (candidate?.candidate && localCandidates.length < 64)
+      if (candidate?.candidate && localCandidates.length < 64) {
         localCandidates.push(candidate.toJSON());
-      if (trickle && candidate && (!needsPublicCandidate || candidate.type === "srflx" || candidate.type === "relay"))
-        offerReady?.();
+        notifyCandidate?.();
+      }
     };
     const tr = pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });
@@ -203,17 +214,12 @@ export class Session {
           });
         return;
       }
-      if ("jitterBufferTarget" in e.receiver) {
-        try {
-          e.receiver.jitterBufferTarget = 0;
-        } catch {
-          /* Receiver uses its own target. */
-        }
-      }
       this.video.srcObject = new MediaStream([e.track]);
       this.video.play().catch(() => this.close("영상 재생에 실패했습니다."));
     };
     this.control.onopen = () => {
+      connected = true;
+      clearTimeout(this.connectionTimer);
       this.status("연결됨");
       this.statsTimer = window.setInterval(async () => {
         if (this.measuring || this.closed) return;
@@ -224,7 +230,11 @@ export class Session {
       this.touchAckTimer=window.setTimeout(()=>this.touchStatus("터치 확인을 지원하지 않는 호스트입니다. 최신 Windows 호스트를 실행하세요."),3500);
     };
     this.control.onmessage=({data})=>{
-      if(data==="display-ready" || data==="display-invalid" || data==="mouse-error"){
+      if (data === "ime-korean") this.imeStatus("한글 입력");
+      else if (data === "ime-english") this.imeStatus("영문 입력");
+      else if (data === "ime-toggled") this.imeStatus("한/영 전환");
+      else if (data === "ime-error") this.imeStatus("Windows가 한/영 키를 받지 못했습니다.");
+      else if(data==="display-ready" || data==="display-invalid" || data==="mouse-error"){
         this.touchStatus(data==="display-ready" ? "Windows 입력 대상 확인됨" :
           data==="display-invalid" ? "Windows 화면이 바뀌어 입력 대상을 다시 찾는 중입니다." : "Windows가 마우스 입력을 거부했습니다.");
       } else if(data==="pen-injected" || data==="pen-error"){
@@ -238,14 +248,13 @@ export class Session {
     pc.onconnectionstatechange = () => {
       clearTimeout(this.disconnectTimer);
       if (pc.connectionState === "failed") {
-        this.close(
-          "PC까지 연결 가능한 네트워크 경로를 찾지 못했습니다. 다른 네트워크에서 시도하거나 TURN 중계 설정을 확인하세요.",
-        );
+        this.close(answered && !connected ? connectionFailure() :
+          "PC까지 연결 가능한 네트워크 경로를 찾지 못했습니다. 다른 네트워크에서 다시 시도하세요.");
       } else if (pc.connectionState === "disconnected") {
         this.status("네트워크 재연결 중");
         this.disconnectTimer = window.setTimeout(
           () => this.close("네트워크 연결이 끊겼습니다."),
-          12000,
+          20000,
         );
       } else if (
         pc.connectionState === "connected" &&
@@ -254,23 +263,22 @@ export class Session {
         this.status("연결됨");
       }
     };
-    await pc.setLocalDescription(await pc.createOffer());
-    if (pc.iceGatheringState !== "complete")
+    if (trickle) this.status("인증 및 연결 설정 확인 중");
+    const [description, config] = await Promise.all([
+      pc.createOffer(),
+      trickle ? cloud("ice-config", { device: code }) : undefined,
+    ]);
+    if (this.closed) return;
+    if (config) pc.setConfiguration({ iceServers: config.iceServers });
+    await pc.setLocalDescription(description);
+    if (!trickle && pc.iceGatheringState !== "complete")
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timeout);
-          offerReady = undefined;
           pc.onicegatheringstatechange = null;
           resolve();
         };
-        const timeout = window.setTimeout(finish, trickle ? 800 : 4000);
-        if (trickle) {
-          offerReady = finish;
-          if (localCandidates.some(candidate => !needsPublicCandidate || / typ (srflx|relay) /.test(candidate.candidate ?? ""))) {
-            finish();
-            return;
-          }
-        }
+        const timeout = window.setTimeout(finish, 4000);
         pc.onicegatheringstatechange = () => {
           if (pc.iceGatheringState === "complete") finish();
         };
@@ -282,7 +290,7 @@ export class Session {
       version: 1,
       trickle,
       code,
-      SDP: pc.localDescription,
+      SDP: trickle ? description : pc.localDescription,
       quality: settings(this.options, this.video),
     };
     this.lastQuality = JSON.stringify(offer.quality);
@@ -305,11 +313,21 @@ export class Session {
         return;
       }
       this.status("호스트 응답 대기 중");
-      let answered = false;
       let sent = 0;
       let lastSignal = performance.now();
+      let retryDelay = 0;
+      let polling = false;
       const received = new Set<string>();
+      const schedule = (delay: number) => {
+        clearTimeout(this.timer);
+        this.timer = window.setTimeout(poll, delay);
+      };
+      notifyCandidate = () => {
+        if (!this.closed && !polling && retryDelay === 0) schedule(0);
+      };
       const poll = async () => {
+        if (this.closed || polling) return;
+        polling = true;
         try {
           const candidates = localCandidates.slice(sent);
           const msg = await cloud("state", {
@@ -318,11 +336,16 @@ export class Session {
           });
           sent += candidates.length;
           lastSignal = performance.now();
+          retryDelay = 0;
           if (this.closed) return;
           if (!answered && msg.answer) {
             await pc.setRemoteDescription(msg.answer);
+            if (this.closed) return;
             answered = true;
-            this.status("호스트 응답 수신 · 네트워크 연결 중");
+            if (!connected) {
+              this.status("호스트 응답 수신 · 네트워크 연결 중");
+              this.connectionTimer = window.setTimeout(() => this.close(connectionFailure()), 25000);
+            }
           }
           if (answered && Array.isArray(msg.candidates)) {
             for (const c of msg.candidates as RTCIceCandidateInit[]) {
@@ -333,22 +356,25 @@ export class Session {
               ]);
               if (received.has(key)) continue;
               received.add(key);
-              await pc.addIceCandidate(c);
+              // Other candidates can still connect the peer if this one is rejected.
+              await pc.addIceCandidate(c).catch(() => {});
             }
           }
           if (!this.closed)
-            this.timer = window.setTimeout(
-              poll,
-              pc.connectionState === "connected" ? 2500 : 350,
-            );
+            schedule(sent < localCandidates.length ? 0 : connected ? 2500 : answered ? 200 : 300);
         } catch (e) {
+          if (this.closed) return;
           const transient = e instanceof TypeError || e instanceof SignalingUnavailable ||
             (e instanceof DOMException && e.name === "TimeoutError");
-          if (!this.closed && transient && performance.now() - lastSignal < 10000) {
-            this.timer = window.setTimeout(poll, 650);
+          if (transient && performance.now() - lastSignal < (connected ? 20000 : 10000)) {
+            retryDelay = retryDelay ? Math.min(retryDelay * 2, 1500) : 150;
+            schedule(retryDelay);
             return;
           }
-          this.close(e instanceof Error ? e.message : "연결 종료");
+          this.close(answered && !connected && e instanceof CloudSessionEnded ? connectionFailure() :
+            e instanceof Error ? e.message : "연결 종료");
+        } finally {
+          polling = false;
         }
       };
       await poll();
@@ -376,8 +402,39 @@ export class Session {
     ws.onclose = () => this.close("호스트와의 연결이 종료되었습니다.");
     ws.onerror = () => this.close("호스트에 연결할 수 없습니다.");
   }
+  moveGameMouse(x: number, y: number) {
+    if (this.viewOnly || this.control.readyState !== "open" || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const motion = this.gameMotion;
+    motion.x = Math.max(-32768, Math.min(32768, motion.x + x));
+    motion.y = Math.max(-32768, Math.min(32768, motion.y + y));
+    if (!motion.timer)
+      motion.timer = window.setTimeout(() => this.flushGameMouse(), 4);
+  }
+  private flushGameMouse() {
+    const motion = this.gameMotion;
+    clearTimeout(motion.timer);
+    motion.timer = 0;
+    const x = Math.trunc(motion.x), y = Math.trunc(motion.y);
+    motion.x -= x;
+    motion.y -= y;
+    // Keep each report within the Windows input helper's relative movement limit.
+    const count = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / 2048);
+    let previousX = 0, previousY = 0;
+    for (let i = 1; i <= count && !this.closed; i++) {
+      const nextX = Math.round(x * i / count), nextY = Math.round(y * i / count);
+      this.send(6, nextX - previousX, nextY - previousY);
+      previousX = nextX;
+      previousY = nextY;
+    }
+  }
   send(op: number, x = 0, y = 0, flags = 0) {
     if (this.viewOnly) return;
+    if (op === 5) {
+      clearTimeout(this.gameMotion.timer);
+      this.gameMotion = { x: 0, y: 0, timer: 0 };
+    } else if (op !== 1 && op !== 6 && this.gameMotion.timer) {
+      this.flushGameMouse();
+    }
     const dc = op === 1 ? this.motion : this.control;
     if (op === 1 || op === 2 || op === 5) this.pendingPointer = undefined;
     if (dc.readyState !== "open") return;
@@ -457,23 +514,19 @@ export class Session {
             this.stalledSince = undefined;
           }
           if (this.options.adaptive && delivered + dropped >= 50) {
-            this.badIntervals =
-              (m.recentLoss ?? 0) > 1.5 ||
-              ((m.recentBuffer ?? 0) > 90 && (m.jitter ?? 0) > 20)
-                ? this.badIntervals + 1
-                : 0;
+            const loss = m.recentLoss ?? 0;
+            const buffer = m.recentBuffer ?? 0;
+            const jitter = m.jitter ?? 0;
+            const severe = loss >= 5 || (buffer > 150 && jitter > 20);
+            this.badIntervals = loss > 1.5 || (buffer > 90 && jitter > 20) ? this.badIntervals + 1 : 0;
             const floor = Math.min(3, this.options.mbps);
             let next = this.target;
-            if (this.badIntervals >= 2 && now - this.lastAdapt >= 4500)
-              next = Math.max(
-                floor,
-                Math.floor(
-                  Math.min(this.target * 0.75, Math.max(floor, m.mbps * 0.85)),
-                ),
-              );
-            else if (
-              !dropped && (m.recentBuffer ?? 0) < 60 &&
-              now - this.lastAdapt >= 30000 &&
+            const sinceAdapt = now - this.lastAdapt;
+            if ((severe && sinceAdapt >= 2500) || (this.badIntervals >= 2 && sinceAdapt >= 3500)) {
+              // Static content can use much less bandwidth than the link can carry.
+              next = Math.max(floor, Math.ceil(this.target * 0.75));
+            } else if (
+              !dropped && buffer < 60 && sinceAdapt >= 30000 &&
               m.mbps > this.target * 0.8
             )
               next = Math.min(this.options.mbps, Math.ceil(this.target * 1.15));
@@ -505,10 +558,12 @@ export class Session {
   close(reason: string) {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.gameMotion.timer);
     if (this.remote)
       void cloud("close", { session: this.remote }).catch(() => {});
     clearInterval(this.timer);
     clearInterval(this.statsTimer);
+    clearTimeout(this.connectionTimer);
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.touchAckTimer);
     this.ws?.close();

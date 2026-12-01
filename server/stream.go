@@ -76,7 +76,7 @@ func (c *controls) accept(label string, b []byte) {
 		if op != 1 {
 			return
 		}
-	} else if label != "control" || (op != 13 && (op < 2 || op > 11)) {
+	} else if label != "control" || (op != 13 && op != 14 && (op < 2 || op > 11)) {
 		return
 	}
 	seq := binary.LittleEndian.Uint32(b[4:8])
@@ -100,6 +100,7 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 	ctx, stop := context.WithCancel(parent)
 	var mu sync.Mutex
 	local := []webrtc.ICECandidateInit{}
+	changed := make(chan struct{}, 1)
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate == nil {
 			return
@@ -108,6 +109,10 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 		defer mu.Unlock()
 		if len(local) < 64 {
 			local = append(local, candidate.ToJSON())
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 	})
 	done := make(chan struct{})
@@ -137,6 +142,7 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 			select {
 			case <-ctx.Done():
 				return
+			case <-changed:
 			case <-ticker.C:
 			}
 		}
@@ -263,7 +269,8 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 				displays.recoverOutput()
 			}
 			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" ||
-				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" {
+				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" ||
+				state == "ime-korean" || state == "ime-english" || state == "ime-toggled" || state == "ime-error" {
 				controlMu.Lock()
 				if feedback != nil {
 					_ = feedback.SendText(state)
@@ -369,14 +376,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err = send(map[string]any{"answer": pc.LocalDescription()}); err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(20 * time.Second):
-		return fmt.Errorf("ICE connection timed out")
-	case <-ready:
-	}
-	return sendVideo(ctx, track, displays, q, updates)
+	return sendVideo(ctx, track, displays, q, updates, ready)
 }
 func capture(ctx context.Context, track rtpWriter, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
 	ctx, stop := context.WithCancel(ctx)

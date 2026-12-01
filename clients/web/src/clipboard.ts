@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import type { Session } from "./session";
+
+const limit = 8192;
+type Operation = "revision" | "read" | "write";
+type ClipboardAccess = (action: Operation, text?: string) => Promise<string | null>;
+const nativeIOS = () => (window as Window & {
+  webkit?: { messageHandlers?: {
+    desklinkClipboard?: { postMessage: (message: object) => Promise<string | null> };
+  } };
+}).webkit?.messageHandlers?.desklinkClipboard;
+const nativeAndroid = navigator.userAgent.includes("DesklinkClipboard/1");
+let androidPort: Promise<MessagePort> | undefined;
+
+function connectAndroid(): Promise<MessagePort> {
+  return androidPort ??= new Promise<MessagePort>((resolve, reject) => {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const receive = (event: MessageEvent) => {
+      if (event.data !== `desklink:clipboard:${nonce}` || event.ports.length !== 1) return;
+      clearTimeout(timeout);
+      window.removeEventListener("message", receive);
+      resolve(event.ports[0]);
+    };
+    const timeout = window.setTimeout(() => {
+      window.removeEventListener("message", receive);
+      androidPort = undefined;
+      reject(Error("Android 클립보드를 연결할 수 없습니다."));
+    }, 2000);
+    window.addEventListener("message", receive);
+    location.assign(`desklink-app://clipboard?nonce=${nonce}`);
+  });
+}
+
+let requestID = 0;
+const android: ClipboardAccess = async (action, text) => {
+  const port = await connectAndroid();
+  const id = ++requestID;
+  return new Promise((resolve, reject) => {
+    const clear = () => {
+      clearTimeout(timer);
+      port.removeEventListener("message", receive);
+    };
+    const receive = (event: MessageEvent) => {
+      if (typeof event.data !== "string") return;
+      const reply = JSON.parse(event.data);
+      if (reply.id !== id) return;
+      clear();
+      if (reply.ok) resolve(reply.value);
+      else reject(Error(reply.message || "Android 클립보드에 접근할 수 없습니다."));
+    };
+    const timer = window.setTimeout(() => {
+      clear();
+      reject(Error("Android 클립보드 응답 시간이 초과되었습니다."));
+    }, 2000);
+    port.addEventListener("message", receive);
+    port.start();
+    port.postMessage(JSON.stringify({ id, action, text }));
+  });
+};
+
+async function browserCanSync() {
+  if (!navigator.clipboard || !navigator.permissions) return false;
+  try {
+    const permissions = await Promise.all(["clipboard-read", "clipboard-write"].map(name =>
+      navigator.permissions.query({ name: name as PermissionName })));
+    return permissions.every(permission => permission.state === "granted");
+  } catch {
+    return false;
+  }
+}
+
+const browser: ClipboardAccess = async (action, text) => {
+  if (action === "read") return navigator.clipboard.readText();
+  if (action === "write") await navigator.clipboard.writeText(text ?? "");
+  return null;
+};
+
+function normalize(text: string) {
+  return text.replace(/\r\n/g, "\n");
+}
+
+function sendText(session: Session, text: string) {
+  if (text.length > limit) throw Error("클립보드 텍스트가 너무 깁니다. 최대 8,192자까지 지원합니다.");
+  if (text.includes("\0")) throw Error("클립보드 텍스트에 지원되지 않는 문자가 있습니다.");
+  return session.tool("paste", false, text);
+}
+
+export function useClipboardSync(session: Session | null, available: boolean) {
+  const [enabled, setEnabled] = useState(false);
+  const [status, setStatus] = useState("");
+  const [text, setText] = useState("");
+  const [working, setWorking] = useState(false);
+  const manual = useRef(false);
+  const generation = useRef(0);
+  const current = useRef(session);
+  current.current = session;
+  const provider = () => {
+    const ios = nativeIOS();
+    return ios ? ((action, text) => ios.postMessage({ action, text: text ?? "" })) as ClipboardAccess
+      : nativeAndroid ? android : undefined;
+  };
+
+  function toggle(active: boolean) {
+    setStatus("");
+    setEnabled(active);
+    if (active && !provider() && navigator.clipboard) {
+      // Chromium can grant read permission from this user gesture.
+      void navigator.clipboard.readText().catch(() => {});
+    }
+  }
+
+  useEffect(() => {
+    generation.current++;
+    setEnabled(false);
+    setStatus("");
+    setText("");
+    setWorking(false);
+    manual.current = false;
+  }, [session, available]);
+
+  useEffect(() => {
+    if (!enabled || !available || !session) return;
+    const native = provider();
+    const api = native ?? browser;
+    let stopped = false, timer = 0;
+    let localRevision: string | null = null, remoteRevision: string | undefined, localText = "";
+    const poll = async () => {
+      let delay = 1200;
+      try {
+        if (manual.current || document.hidden || (!native && !document.hasFocus())) return;
+        if (!native && !(await browserCanSync())) {
+          if (!stopped) setStatus("자동 접근을 허용하거나 아래에서 텍스트를 직접 보내고 가져올 수 있습니다.");
+          delay = 3000;
+          return;
+        }
+        const [local, remote] = await Promise.all([
+          api(native ? "revision" : "read"),
+          session.tool("clipboard-version"),
+        ]);
+        if (stopped || manual.current) return;
+        const first = remoteRevision === undefined;
+        const localChanged = native ? localRevision !== local : localText !== normalize(local ?? "");
+        if (!first && localChanged) {
+          const latest = normalize((native ? await api("read") : local) ?? "");
+          if (stopped || manual.current) return;
+          if (latest && latest !== localText) await sendText(session, latest);
+          localText = latest;
+          localRevision = local;
+        } else if (!first && remote !== remoteRevision) {
+          const latest = normalize(await session.tool("copy"));
+          if (stopped || manual.current) return;
+          // A local edit during the remote read is sent on the next poll.
+          if (native ? await api("revision") !== local : normalize(await api("read") ?? "") !== normalize(local ?? "")) return;
+          if (stopped || manual.current) return;
+          if (latest && latest !== localText) {
+            await api("write", latest);
+            localText = latest;
+            localRevision = native ? await api("revision") : null;
+          }
+        } else if (first) {
+          localRevision = local;
+          if (!native) localText = normalize(local ?? "");
+        }
+        remoteRevision = remote;
+        if (!stopped) setStatus("자동 동기화 중");
+      } catch (error) {
+        if (!stopped) setStatus(error instanceof Error ? error.message : "클립보드에 접근할 수 없습니다.");
+        delay = 3000;
+      } finally {
+        if (!stopped) timer = window.setTimeout(poll, delay);
+      }
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [available, enabled, session]);
+
+  async function transfer(fromHost: boolean) {
+    if (!available || !session || manual.current) return;
+    const started = generation.current;
+    const stillCurrent = () => current.current === session && generation.current === started;
+    manual.current = true;
+    setWorking(true);
+    try {
+      if (!fromHost) {
+        await sendText(session, normalize(text));
+        if (stillCurrent()) setStatus("Windows 클립보드에 보냈습니다.");
+        return;
+      }
+      const native = provider();
+      const remote = session.tool("copy");
+      // WebKit requires starting the write inside the user gesture, before the host replies.
+      const browserWrite = !native && typeof navigator.clipboard?.write === "function" && typeof ClipboardItem !== "undefined"
+        ? navigator.clipboard.write([new ClipboardItem({
+          "text/plain": remote.then(value => {
+            if (!value || !stillCurrent()) throw Error("클립보드에 텍스트가 없습니다.");
+            return new Blob([value], { type: "text/plain" });
+          }),
+        })]).then(() => true, () => false)
+        : Promise.resolve(false);
+      const value = await remote;
+      if (!stillCurrent()) return;
+      if (!value) {
+        setStatus("Windows 클립보드에 텍스트가 없습니다.");
+        return;
+      }
+      setText(value);
+      if (native) await native("write", value);
+      const copied = native || await browserWrite;
+      if (stillCurrent()) setStatus(copied ? "이 기기의 클립보드에 복사했습니다." : "텍스트를 선택해 복사하세요.");
+    } catch (error) {
+      if (stillCurrent()) setStatus(error instanceof Error ? error.message : "텍스트를 전송할 수 없습니다.");
+    } finally {
+      if (stillCurrent()) {
+        manual.current = false;
+        setWorking(false);
+      }
+    }
+  }
+
+  return { enabled, status, text, working, toggle, setText, transfer };
+}

@@ -16,6 +16,7 @@
 #include <io.h>
 #include <mutex>
 #include <windows.h>
+#include <imm.h>
 
 // This process inherits a private stdin pipe from the approved session.
 struct Event {
@@ -209,7 +210,7 @@ public:
     if ((phase == 0) != (s.pointerInfo.pointerFlags == 0))
       return;
     if (!initialized) {
-      if (!InitializeTouchInjection(UINT(slots.size()), TOUCH_FEEDBACK_DEFAULT)) { reportError(); return; }
+      if (!InitializeTouchInjection(UINT(slots.size()), TOUCH_FEEDBACK_INDIRECT)) { reportError(); return; }
       initialized = true;
     }
     if (!timer) {
@@ -252,6 +253,34 @@ public:
   }
 };
 static bool emit(INPUT in) { return SendInput(1, &in, sizeof(in)) == 1; }
+
+static void toggleHangul() {
+  INPUT keys[2]{};
+  keys[0].type = keys[1].type = INPUT_KEYBOARD;
+  keys[0].ki.wVk = keys[1].ki.wVk = VK_HANGUL;
+  keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  const auto sent = SendInput(2, keys, sizeof(INPUT));
+  if (sent != 2) {
+    if (sent == 1) emit(keys[1]);
+    puts("ime-error");
+  } else {
+    // The focused application consumes the key on its own input queue.
+    Sleep(30);
+    const HWND window = GetForegroundWindow();
+    const DWORD thread = window ? GetWindowThreadProcessId(window, nullptr) : 0;
+    GUITHREADINFO info{sizeof(info)};
+    DWORD_PTR mode = 0;
+    const HWND ime = thread && GetGUIThreadInfo(thread, &info) && info.hwndFocus
+        ? ImmGetDefaultIMEWnd(info.hwndFocus) : nullptr;
+    if (ime && PRIMARYLANGID(LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(thread)))) == LANG_KOREAN &&
+        SendMessageTimeoutW(ime, WM_IME_CONTROL, 1 /* IMC_GETCONVERSIONMODE */, 0,
+                            SMTO_ABORTIFHUNG, 50, &mode))
+      puts((mode & IME_CMODE_NATIVE) ? "ime-korean" : "ime-english");
+    else
+      puts("ime-toggled");
+  }
+  fflush(stdout);
+}
 static bool mouse(DWORD flag, LONG x = 0, LONG y = 0, DWORD data = 0) {
   INPUT in{};
   in.type = INPUT_MOUSE;
@@ -421,6 +450,8 @@ int main(int argc, char **argv) {
       }
     } else if (e.op == 8) {
       touch.event(e, r);
+    } else if (e.op == 14) {
+      toggleHangul();
     } else if (e.op == 9 && e.x >= 0 && e.x <= 0xffff) {
       INPUT in{};
       in.type = INPUT_KEYBOARD;

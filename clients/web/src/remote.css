@@ -8,6 +8,23 @@
   height: 100%;
   transform: scale(var(--view-scale, 1));
   transform-origin: center;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.stage .imeNotice {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: #101b2aef;
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+.stage.directTouch > video {
+  cursor: none;
 }
 .stage.rotated > video, .stage.rotated:fullscreen > video {
   width: 100dvh;
@@ -120,6 +137,21 @@
 .sessionDrawer .gamePadKeys { margin-block: 8px; }
 .sessionDrawer .textSender button { flex: none; white-space: nowrap; }
 .connectStatus { border: 1px solid #46566f; background: #131c28f2; z-index: 1; }
+.gameMouseNotice {
+  position: absolute;
+  inset: max(12px, env(safe-area-inset-top)) 12px auto;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #131c28f2;
+  color: #fff;
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 2;
+}
 @media (pointer: coarse) {
   .stage { --dock-size: 48px; }
   .drawerFooter button, .stage .toolBody button, .toolNav button { min-height: 48px; }

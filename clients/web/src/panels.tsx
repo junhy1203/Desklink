@@ -8,9 +8,11 @@ const qualityProfiles = [
 export function QualityPanel({
   value,
   onChange,
+  forceHideCursor = false,
 }: {
   value: Options;
   onChange: (v: Options) => void;
+  forceHideCursor?: boolean;
 }) {
   return (
     <details className="settings">
@@ -87,7 +89,8 @@ export function QualityPanel({
         <label>
           <input
             type="checkbox"
-            checked={!value.hideCursor}
+            checked={!forceHideCursor && !value.hideCursor}
+            disabled={forceHideCursor}
             onChange={(e) =>
               onChange({ ...value, hideCursor: !e.target.checked })
             }

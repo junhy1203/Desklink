@@ -3,7 +3,11 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$Jdk = "$env:ProgramFiles\Android\Android Studio\jbr",
     [string]$BuildTools = '36.0.0',
-    [string]$WebDist
+    [string]$WebDist,
+    [string]$SigningKey,
+    [string]$KeyAlias = 'desklink',
+    [ValidateRange(1, 2100000000)][int]$VersionCode = 1,
+    [string]$VersionName = '1.0'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -33,22 +37,31 @@ try {
     $null = New-Item -ItemType Directory -Path $out,"$work/classes","$work/dex" -Force
     Copy-Item -LiteralPath "$PSScriptRoot/res","$PSScriptRoot/src" -Destination $work -Recurse
     Copy-Item -LiteralPath "$PSScriptRoot/AndroidManifest.xml" -Destination $work
-    if (!(Test-Path -LiteralPath $debugKey)) {
-        $debugKey = Join-Path $out 'local-debug.keystore'
-        if (!(Test-Path -LiteralPath $debugKey)) {
-            Run-Tool "$Jdk/bin/keytool.exe" @('-genkeypair','-keystore',$debugKey,'-storepass','android','-keypass','android','-alias','androiddebugkey','-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=Desklink local development')
+    if ($SigningKey) {
+        if (!(Test-Path -LiteralPath $SigningKey -PathType Leaf) -or !$env:DESKLINK_ANDROID_STORE_PASSWORD -or !$env:DESKLINK_ANDROID_KEY_PASSWORD) {
+            throw 'The Android release keystore and both signing passwords are required.'
         }
+        $signing = @('--ks',$SigningKey,'--ks-key-alias',$KeyAlias,'--ks-pass','env:DESKLINK_ANDROID_STORE_PASSWORD','--key-pass','env:DESKLINK_ANDROID_KEY_PASSWORD')
+    } else {
+        if (!(Test-Path -LiteralPath $debugKey)) {
+            $debugKey = Join-Path $out 'local-debug.keystore'
+            if (!(Test-Path -LiteralPath $debugKey)) {
+                Run-Tool "$Jdk/bin/keytool.exe" @('-genkeypair','-keystore',$debugKey,'-storepass','android','-keypass','android','-alias','androiddebugkey','-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=Desklink local development')
+            }
+        }
+        $signing = @('--ks',$debugKey,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android','--key-pass','pass:android')
     }
     Run-Tool $aapt @('compile','--dir',"$work/res",'-o',"$work/resources.zip")
     $null = New-Item -ItemType Directory -Path "$work/assets/web"
     Copy-Item -LiteralPath "$WebDist/index.html","$WebDist/assets" -Destination "$work/assets/web" -Recurse
-    Run-Tool $aapt @('link','-o',"$work/app.apk",'-I',$androidJar,'--manifest',"$work/AndroidManifest.xml","$work/resources.zip")
+    Run-Tool $aapt @('link','-o',"$work/app.apk",'-I',$androidJar,'--manifest',"$work/AndroidManifest.xml",
+        '--version-code',"$VersionCode",'--version-name',$VersionName,'--replace-version',"$work/resources.zip")
     Run-Tool "$Jdk/bin/javac.exe" @('--release','8','-encoding','UTF-8','-classpath',$androidJar,'-d',"$work/classes","$work/src/site/junhyuk/desklink/ViewerActivity.java")
     Run-Tool $jar @('cf',"$work/classes.jar",'-C',"$work/classes",'.')
     Run-Tool "$toolsDir/d8.bat" @('--min-api','26','--lib',$androidJar,'--output',"$work/dex","$work/classes.jar")
     Run-Tool $jar @('uf',"$work/app.apk",'-C',"$work/dex",'classes.dex','-C',$work,'assets')
     Run-Tool "$toolsDir/zipalign.exe" @('-f','4',"$work/app.apk","$work/aligned.apk")
-    Run-Tool "$toolsDir/apksigner.bat" @('sign','--ks',$debugKey,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android','--key-pass','pass:android','--out',"$work/Desklink.apk","$work/aligned.apk")
+    Run-Tool "$toolsDir/apksigner.bat" (@('sign') + $signing + @('--out',"$work/Desklink.apk","$work/aligned.apk"))
     Run-Tool "$toolsDir/apksigner.bat" @('verify','--verbose',"$work/Desklink.apk")
     Copy-Item -LiteralPath "$work/Desklink.apk" -Destination "$out/Desklink.apk" -Force
     Write-Output "$out/Desklink.apk"

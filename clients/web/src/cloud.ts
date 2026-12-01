@@ -98,6 +98,7 @@ export async function login(switchAccount = false) {
   });
 }
 export class SignalingUnavailable extends Error {}
+export class CloudSessionEnded extends Error {}
 export class DeviceBusy extends Error {
   constructor(readonly replaceSession: string, readonly canView: boolean) {
     super("이 PC에서 다른 연결을 사용 중입니다.");
@@ -118,6 +119,8 @@ export async function cloud(action: string, input: object = {}) {
       typeof value.error.replaceSession === "string") {
     throw new DeviceBusy(value.error.replaceSession, value.error.canView === true);
   }
+  if (action === "state" && res.status === 404 && value.error?.code === "not-found")
+    throw new CloudSessionEnded(value.error.message || "기기가 오프라인이거나 세션이 종료됐습니다.");
   if (!res.ok) throw Error(value.error?.message || "서버 요청에 실패했습니다.");
   return value;
 }

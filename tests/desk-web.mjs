@@ -8,9 +8,15 @@ const desk = "https://desk.junhyuk.site";
 const word = "https://word.junhyuk.site";
 const dist = new URL("../clients/web/dist/", import.meta.url);
 const watchOnly = process.env.DESK_TEST_VIEW_ONLY === "1";
+const iceFailure = process.env.DESK_TEST_ICE_FAILURE;
+const nativeMouse = process.env.DESK_TEST_NATIVE_MOUSE;
 const browser = await chromium.launch({executablePath:process.env.DESK_BROWSER || "C:/Program Files/Google/Chrome/Application/chrome.exe"});
 try {
   const page = await browser.newPage();
+  if (nativeMouse) await page.addInitScript(app => {
+    Object.defineProperty(navigator, "userAgent", {value:`${navigator.userAgent} ${app}`});
+  }, nativeMouse === "ipad" ? "DesklinkiPad/1.0" : "DesklinkAndroid/1.1");
+  if (iceFailure === "timeout") await page.clock.install();
   const host = await browser.newPage();
   await host.route("https://host.test/", r => r.fulfill({body:"<title>RTC host</title>",contentType:"text/html"}));
   await host.goto("https://host.test/");
@@ -24,12 +30,12 @@ try {
       samples++;
       if (window.lossFixture !== "stalled") {
         frames += 60;
-        lost += 50;
+        lost += 5;
       }
-      received += 950;
+      received += 95;
       return Promise.resolve(new Map([["video", {
         type:"inbound-rtp", kind:"video", ssrc:7, timestamp:performance.now(),
-        bytesReceived:samples * 1_000_000, framesDecoded:frames,
+        bytesReceived:samples * 100_000, framesDecoded:frames,
         packetsReceived:received, packetsLost:lost,
         jitter:0.005, jitterBufferDelay:samples, jitterBufferEmittedCount:samples * 60
       }]]));
@@ -39,6 +45,7 @@ try {
   const strip = sdp => sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)\r?\n/gm,"");
   let loggedIn = false, challenge, answer, exchanges = 0, trickled = 0, takeoverRequests = 0;
   let firstState = true;
+  let answerSent = false;
   const errors = [];
   await page.route("**/*",async route => {
     try {
@@ -82,16 +89,19 @@ try {
           }
           takeoverRequests++;
           assert.equal(b.offer.trickle,true);
-          const offer = {...b.offer.SDP,sdp:strip(b.offer.SDP.sdp)};
+          assert.doesNotMatch(b.offer.SDP.sdp,/^a=(?:candidate:|end-of-candidates)/m);
+          const offer = b.offer.SDP;
           answer = await host.evaluate(async offer => {
             const pc = window.hostPeer = new RTCPeerConnection();
             window.candidates = [];
             pc.onicecandidate = e => {if(e.candidate) window.candidates.push(e.candidate.toJSON());};
             window.ops=[];window.actions=[];
+            window.clipboardText="Windows 한글";
+            window.clipboardRevision=1;
             pc.ondatachannel = ({channel}) => {
               if(channel.label==="control"){
                 window.control=channel;channel.binaryType="arraybuffer";
-                channel.onmessage=e=>{const v=new DataView(e.data);window.ops.push([v.getUint8(1),v.getInt32(8,true),v.getUint8(2)]);};
+                channel.onmessage=e=>{const v=new DataView(e.data);window.ops.push([v.getUint8(1),v.getInt32(8,true),v.getUint8(2),v.getInt32(12,true)]);};
               } else if(channel.label==="quality"){
                 window.qualityUpdates = [];
                 channel.onmessage=e=>window.qualityUpdates.push(JSON.parse(e.data));
@@ -99,7 +109,14 @@ try {
                 channel.onmessage=e=>{
                   if(typeof e.data!=="string")return;
                   const msg=JSON.parse(e.data);window.actions.push(msg.action);
-                  channel.send(JSON.stringify({...msg,ok:true,text:""}));
+                  if (msg.action === "paste") {
+                    window.clipboardText = msg.text;
+                    window.clipboardRevision++;
+                  }
+                  const text = msg.action === "copy" ? window.clipboardText
+                    : msg.action === "clipboard-version" ? String(window.clipboardRevision)
+                    : msg.action === "permissions" ? JSON.stringify({clipboard:true,hostChanges:true}) : "";
+                  channel.send(JSON.stringify({...msg,ok:true,text}));
                 };
               }
             };
@@ -127,12 +144,19 @@ try {
             firstState = false;
             return route.fulfill({status:503, body:"temporarily unavailable"});
           }
+          if (iceFailure) {
+            if (answerSent && iceFailure === "host-ended") {
+              return route.fulfill({status:404,json:{error:{code:"not-found",message:"세션이 종료됐습니다."}}});
+            }
+            answerSent = true;
+            return ok({answer,candidates:[]});
+          }
           trickled += b.candidates.length;
           const candidates = await host.evaluate(async list => {
             for(const c of list) await window.hostPeer.addIceCandidate(c);
             return window.candidates;
           },b.candidates);
-          return ok({answer,candidates});
+          return ok({answer,candidates:[{candidate:"candidate:invalid"}, ...candidates]});
         }
         case "close": return ok({});
         default: throw Error("Unexpected API "+url.pathname);
@@ -154,8 +178,18 @@ try {
   await conflict.getByRole("button",{name:"취소",exact:true}).click();
   await page.locator(".deskFeedback").getByText("이 PC에서 다른 연결을 사용 중입니다.",{exact:true}).waitFor();
   assert.equal(takeoverRequests,0);
+  const closedRequest = iceFailure && page.waitForRequest(req => req.url() === desk+"/api/desklink/close");
   await page.getByRole("button",{name:"연결",exact:true}).click();
   await conflict.getByRole("button",{name:watchOnly?"함께 보기":"기존 연결 종료 후 연결",exact:true}).click();
+  if (iceFailure) {
+    await page.locator(".connectStatus").getByText("호스트 응답 수신 · 네트워크 연결 중",{exact:true}).waitFor();
+    if (iceFailure === "timeout") await page.clock.fastForward(26_000);
+    await page.locator(".deskFeedback").getByText(/TURN 중계가 설정되어 있지 않습니다/).waitFor();
+    await page.getByRole("button",{name:"연결",exact:true}).waitFor();
+    assert.equal((await closedRequest).postDataJSON().session,"only-session");
+    assert.equal(errors.length,0,errors[0]?.stack);
+    console.log(`PASS failed ICE (${iceFailure}), relay guidance and session cleanup`);
+  } else {
   await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
   assert.ok(trickled>0);
   assert.equal(takeoverRequests,1);
@@ -180,6 +214,57 @@ try {
     assert.equal(errors.length,0,errors[0]?.stack);
     console.log("PASS spectator video, independent quality update and blocked mouse/keyboard input");
   } else {
+  await drawer.getByText("외부 장치 및 마우스",{exact:true}).click();
+  await drawer.getByRole("button",{name:"게임 마우스 고정",exact:true}).click();
+  if (nativeMouse) await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("desklink:mouse-lock",{detail:true}));
+  });
+  else await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+  await page.getByText(/^마우스 고정됨/).waitFor();
+  await host.evaluate(() => { window.ops = []; });
+  await page.evaluate(native => {
+    const video = document.querySelector("video");
+    for (let i = 0; i < 3; i++) {
+      if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[1200,2400,i === 2 ? 1 : 0,0]}));
+      else video.dispatchEvent(new MouseEvent("mousemove",{movementX:1200,movementY:2400,bubbles:true}));
+    }
+    if (!native) video.dispatchEvent(new MouseEvent("mousedown",{buttons:1,bubbles:true}));
+    if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[10,-20,3,0]}));
+    else video.dispatchEvent(new MouseEvent("mousemove",{movementX:10,movementY:-20,buttons:3,bubbles:true}));
+  }, nativeMouse);
+  await host.waitForFunction(() => window.ops.some(([op,,flags]) => op === 7 && flags === 5));
+  const { mouseReports, chordMotion } = await host.evaluate(() => {
+    const left = window.ops.findIndex(([op,,flags]) => op === 7 && flags === 1);
+    const right = window.ops.findIndex(([op,,flags]) => op === 7 && flags === 5);
+    return {mouseReports:window.ops.slice(0,left).filter(([op]) => op === 6), chordMotion:window.ops.slice(left+1,right)};
+  });
+  assert.ok(mouseReports.every(([,x,,y]) => Math.abs(x) <= 2048 && Math.abs(y) <= 2048));
+  assert.deepEqual(mouseReports.reduce(([sx,sy],[,x,,y]) => [sx+x,sy+y],[0,0]),[7200,-3600]);
+  assert.deepEqual(chordMotion,[[6,-20,0,-10]]);
+  await page.keyboard.down("w");
+  await host.waitForFunction(() => window.ops.some(([op,x,flags]) => op === 3 && x === 17 && flags === 1));
+  await page.keyboard.press("Escape");
+  await host.waitForFunction(() => window.ops.at(-1)?.[0] === 5);
+  await page.keyboard.up("w");
+  await page.waitForFunction(() => !document.pointerLockElement);
+  const sent = await host.evaluate(() => window.ops.length);
+  await page.evaluate(() => {
+    document.querySelector("video").dispatchEvent(new MouseEvent("mousemove",{movementX:16,bubbles:true}));
+    window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[16,0,0,0]}));
+  });
+  assert.equal(await host.evaluate(() => window.ops.length),sent);
+  await page.locator("video").evaluate(v => {
+    v.focus();
+    v.dispatchEvent(new KeyboardEvent("keydown",{code:"Lang1",key:"HangulMode",bubbles:true}));
+  });
+  await host.waitForFunction(() => window.ops.some(([op]) => op === 14));
+  await host.evaluate(() => window.control.send("ime-korean"));
+  await page.getByRole("status").filter({hasText:"한글 입력"}).waitFor();
+  await menu.click();
+  await drawer.getByText("입력 설정",{exact:true}).click();
+  assert.equal(await drawer.getByRole("combobox",{name:"포인터 모드",exact:true}).inputValue(),"direct");
+  await drawer.getByText("입력 설정",{exact:true}).click();
+  console.log(`PASS ${nativeMouse || "browser"} game mouse capture, rotated multi-report motion, click order and Escape release`);
   await drawer.getByRole("button",{name:"키보드",exact:true}).click();
   await drawer.getByRole("textbox",{name:"원격 PC에 입력할 텍스트"}).fill("한글");
   await drawer.getByRole("button",{name:"입력",exact:true}).click();
@@ -198,10 +283,21 @@ try {
   await mute.click();
   await host.waitForFunction(()=>window.actions.includes("mute"));
   await page.waitForFunction(el=>el.checked,await mute.elementHandle());
+  await page.evaluate(() => Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined}));
+  await drawer.getByText("클립보드 직접 전송",{exact:true}).click();
+  const clipText=drawer.getByRole("textbox",{name:"클립보드 텍스트"});
+  await drawer.getByRole("button",{name:"Windows에서 가져오기"}).click();
+  await page.waitForFunction(el=>el.value==="Windows 한글",await clipText.elementHandle());
+  await clipText.fill("수신기 한글\n다음 줄");
+  await drawer.getByRole("button",{name:"Windows로 보내기"}).click();
+  await host.waitForFunction(()=>window.clipboardText === "수신기 한글\n다음 줄");
+  console.log("PASS clipboard transfer without browser clipboard access and Hangul input feedback");
   await drawer.getByRole("button",{name:"연결 품질",exact:true}).click();
   await drawer.getByText(/최근 패킷 손실률/).waitFor();
   await page.evaluate(()=>window.lossFixture=true);
   await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps < 12));
+  assert.equal(await host.evaluate(()=>window.qualityUpdates.find(q=>q.mbps < 12).mbps),9,
+    "low receive bitrate must not cause a larger cut after packet loss");
   await page.evaluate(()=>window.lossFixture="stalled");
   await host.waitForFunction(()=>window.qualityUpdates.some((q,i,a)=>
     i > 0 && q.mbps < 12 && q.refresh === true &&
@@ -215,5 +311,6 @@ try {
   assert.equal(await page.locator(".stage button:visible").count(),1);
   assert.equal(errors.length,0,errors[0]?.stack);
   console.log("PASS PKCE, confirmed takeover, trickle WebRTC, rotation, Unicode input, game keys, host tools, explicit refresh and view-only mode");
+  }
   }
 } finally { await browser.close(); }

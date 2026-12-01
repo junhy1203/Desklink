@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -19,6 +20,8 @@ import (
 )
 
 var clipboardSequence = windows.NewLazySystemDLL("user32.dll").NewProc("GetClipboardSequenceNumber")
+
+const maxClipboardUnits = 8192
 
 type toolRequest struct {
 	ID      int
@@ -105,25 +108,49 @@ func clipboardText(parent context.Context, req toolRequest) (string, error) {
 	cmd := exec.CommandContext(ctx, *input, flag)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if req.Action == "paste" {
-		chars := utf16.Encode([]rune(req.Text))
-		if len(chars) > 8192 {
-			return "", errors.New("text too long")
+		text := strings.ReplaceAll(req.Text, "\r\n", "\n")
+		if strings.ContainsRune(text, 0) {
+			return "", errors.New("클립보드 텍스트에 지원되지 않는 문자가 있습니다.")
 		}
+		if len(utf16.Encode([]rune(text))) > maxClipboardUnits {
+			return "", errors.New("클립보드 텍스트가 너무 깁니다. 최대 8,192자까지 지원합니다.")
+		}
+		chars := utf16.Encode([]rune(strings.ReplaceAll(text, "\n", "\r\n")))
 		var buf bytes.Buffer
 		_ = binary.Write(&buf, binary.LittleEndian, chars)
 		cmd.Stdin = &buf
-		return "", cmd.Run()
+		return "", clipboardError(cmd.Run())
 	}
 	b, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", clipboardError(err)
 	}
-	if len(b) > 16384 || len(b)%2 != 0 {
+	if len(b) > maxClipboardUnits*4 || len(b)%2 != 0 {
 		return "", errors.New("invalid clipboard text")
 	}
 	chars := make([]uint16, len(b)/2)
 	_ = binary.Read(bytes.NewReader(b), binary.LittleEndian, chars)
-	return string(utf16.Decode(chars)), nil
+	text := strings.ReplaceAll(string(utf16.Decode(chars)), "\r\n", "\n")
+	if len(utf16.Encode([]rune(text))) > maxClipboardUnits {
+		return "", errors.New("Windows 클립보드 텍스트가 너무 깁니다. 최대 8,192자까지 지원합니다.")
+	}
+	return text, nil
+}
+
+func clipboardError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		switch exit.ExitCode() {
+		case 3:
+			return errors.New("다른 프로그램이 Windows 클립보드를 사용 중입니다. 잠시 후 다시 시도하세요.")
+		case 6:
+			return errors.New("Windows 클립보드 텍스트가 너무 깁니다. 최대 8,192자까지 지원합니다.")
+		}
+	}
+	return errors.New("Windows 클립보드에 접근할 수 없습니다.")
 }
 
 func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sessionDisplays, access sessionAccess, viewOnly bool) <-chan struct{} {
@@ -219,6 +246,9 @@ func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sess
 					result = fmt.Sprint(sequence)
 				case "copy", "paste":
 					result, err = clipboardText(ctx, req)
+					if err != nil {
+						result = err.Error()
+					}
 				case "privacy", "mute", "gamepad":
 					if s := switches[req.Action]; s != nil && !req.Enabled {
 						s.close()

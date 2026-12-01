@@ -98,6 +98,13 @@ try {
   );
   await page.getByRole("status").filter({ hasText: "연결됨" }).waitFor();
   const video = page.locator("video");
+  async function lockGameMouse() {
+    await page.getByText("외부 장치 및 마우스", {exact:true}).evaluate(summary => {
+      if (!summary.parentElement.open) summary.click();
+    });
+    await page.getByRole("button", {name:"게임 마우스 고정",exact:true}).click();
+    await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+  }
   if(process.env.DESK_MONITOR_TEST){
     const menu=page.getByRole("button",{name:"세션 설정",exact:true});
     const drawer=page.locator(".sessionDrawer");
@@ -437,13 +444,9 @@ try {
       await event(/^PEN_UP$/);
       await cdp.detach();
       await page.getByRole("button", {name:"세션 설정",exact:true}).click();
-      await input.getByLabel("포인터 모드").selectOption("pad");
-      await page.mouse.move(x,y);
-      await page.getByRole("button", {name:"닫기",exact:true}).evaluate(button => button.click());
       // The browser and remote host share a Windows cursor in this loopback test.
       // Chromium can warp that cursor when acquiring lock, before the game click.
-      await video.evaluate(v => v.requestPointerLock());
-      await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+      await lockGameMouse();
       await centerMouseOnTarget();
       await page.mouse.down({button:"left"});
       await event(/^CLICK_DOWN$/);
@@ -509,11 +512,7 @@ try {
     // A held key must be released even when the viewing tab vanishes.
     if (event) {
       await page.getByRole("button",{name:"커서",exact:true}).click();
-      await page.getByRole("button", {name:"닫기",exact:true}).click();
-      const box = await video.boundingBox();
-      await page.mouse.move(box.x + targetPosition.x, box.y + targetPosition.y);
-      await video.evaluate(v => v.requestPointerLock());
-      await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+      await lockGameMouse();
       await centerMouseOnTarget();
       await page.mouse.down();
       await page.mouse.up();

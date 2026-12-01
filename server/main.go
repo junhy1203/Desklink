@@ -34,6 +34,7 @@ var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
 var usbMediaPort = flag.Int("usb-media-port", 0, "optional loopback-only ICE-TCP port for an ADB reverse tunnel")
 var desktop = flag.Bool("desktop", false, "open the local host app")
 var trayStart = flag.Bool("tray-start", false, "start the Windows host in the notification area")
+var startupMaintenance = flag.String("startup-maintenance", "", "installer startup maintenance")
 var cert = flag.String("cert", "", "TLS certificate")
 var keyFile = flag.String("key", "", "TLS private key")
 var fps = flag.Int("fps", 60, "capture FPS (1..120)")
@@ -209,6 +210,12 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 }
 func main() {
 	flag.Parse()
+	if *startupMaintenance != "" {
+		if err := maintainStartup(*startupMaintenance); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *usbMediaPort < 0 || *usbMediaPort > 65535 {
 		log.Fatal("invalid USB media port")
 	}
@@ -222,6 +229,21 @@ func main() {
 		os.Chdir(filepath.Dir(exe))
 	}
 	if *desktop {
+		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
+		lock, err := windows.CreateMutex(nil, false, name)
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			if lock != 0 {
+				windows.CloseHandle(lock)
+			}
+			if !*trayStart && !focusRunningDashboard() {
+				dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
+			}
+			return
+		}
+		if err != nil {
+			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
+		}
+		defer windows.CloseHandle(lock)
 		dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
 		if os.MkdirAll(dir, 0700) == nil {
 			if f, err := os.OpenFile(filepath.Join(dir, "host-crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
@@ -231,9 +253,9 @@ func main() {
 		}
 	}
 	if *ffmpeg == "" {
-		path, err := encoderPath(*desktop)
+		path, err := encoderPath(*desktop && !*trayStart)
 		if err != nil {
-			if *desktop {
+			if *desktop && !*trayStart {
 				dialog(err.Error())
 			}
 			log.Fatal(err)
@@ -283,22 +305,7 @@ func main() {
 		if !net.ParseIP(host).IsLoopback() || tls {
 			log.Fatal("desktop manager requires loopback HTTP")
 		}
-		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
-		lock, err := windows.CreateMutex(nil, false, name)
 		managerFile := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink", "manager.bin")
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			if lock != 0 {
-				windows.CloseHandle(lock)
-			}
-			if !focusRunningDashboard() {
-				dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
-			}
-			return
-		}
-		if err != nil {
-			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
-		}
-		defer windows.CloseHandle(lock)
 		p, err := newProfile(a)
 		if err != nil {
 			log.Fatal(err)

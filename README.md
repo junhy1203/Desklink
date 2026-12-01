@@ -2,11 +2,15 @@
 
 ## Google 계정으로 시작
 
-Windows에서는 [Desklink 설치·업데이트 MSI](https://word.junhyuk.site/desklink/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 로그인 시 자동 시작을 등록한다. 이후에도 같은 MSI 경로에서 최신 버전을 받아 업데이트할 수 있다.
+Windows에서는 [Desklink 설치·업데이트 MSI](https://word.junhyuk.site/desklink/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 Windows 작업 스케줄러에 즉시 실행되는 로그온 작업을 등록한다. 로그인한 계정이 화면을 잠가도 호스트는 계속 실행된다. 재부팅 후 첫 로그인과 Windows 보안 화면은 운영체제가 처리한다.
 
 웹·Android·iPhone·iPad에서 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인한 뒤 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 이미 연결 중이면 최대 두 기기까지 **함께 보기**를 선택할 수 있다. 각 뷰어는 영상 품질과 표시할 모니터를 따로 설정할 수 있다. [계정 및 영상 설정](docs/google-connect.md)
 
 iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드와 서명, 설치 방법은 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다.
+
+## GitHub 릴리스
+
+`main`의 검증된 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 설치 파일 워크플로가 Windows MSI, Android APK 및 SHA-256 목록을 같은 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 첨부한다. Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
 
 ## 이 PC에서 시작
 

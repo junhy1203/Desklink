@@ -242,7 +242,7 @@ func (p *profile) poll(ctx context.Context, v account) {
 		if entries == nil && res.Session != "" {
 			entries = []cloudOffer{res.cloudOffer}
 		}
-		if err == nil || status == 404 || time.Since(last) > 15*time.Second {
+		if err == nil || status == 404 || time.Since(last) > 20*time.Second {
 			keep := make(map[string]bool, len(entries))
 			for _, item := range entries {
 				keep[item.Session] = true
@@ -373,12 +373,24 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 			return res.Candidates, err
 		}
 	}
-	stream(ctx, cancel, req, ice, func(msg any) error {
+	if err := stream(ctx, cancel, req, ice, func(msg any) error {
 		m := msg.(map[string]any)
 		m["session"] = sid
-		_, _, err := request(ctx, v.Secret, "answer", m)
+		_, status, err := request(ctx, v.Secret, "answer", m)
+		if err == nil || (status >= 400 && status < 500) {
+			return err
+		}
+		// A repeated answer for the same session carries the same SDP.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+		_, _, err = request(ctx, v.Secret, "answer", m)
 		return err
-	})
+	}); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("원격 연결 실패: %v", err)
+	}
 }
 func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 	host, _, _ := net.SplitHostPort(r.Host)

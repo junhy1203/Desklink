@@ -14,15 +14,23 @@ try{
  await page.getByRole('heading',{name:'내 컴퓨터'}).waitFor();
  const status=await page.evaluate(async()=> (await fetch('/api/desklink/list',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status);
  assert.ok([401,403].includes(status));
- const download=await page.getByRole('link',{name:/Windows 호스트 다운로드/}).getAttribute('href');
- assert.ok(download?.endsWith('Desklink-Windows.msi'));
- const digest=await page.evaluate(async path=>{
-   const res=await fetch(path);
-   if(res.status!==200)throw Error('Windows installer HTTP '+res.status);
-   const hash=await crypto.subtle.digest('SHA-256',await res.arrayBuffer());
-   return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
- },download);
- if(process.env.DESK_PACKAGE)assert.equal(digest,createHash('sha256').update(await readFile(process.env.DESK_PACKAGE)).digest('hex'));
+ const link=page.getByRole('link',{name:/Windows 호스트 다운로드/});
+ const href=await link.getAttribute('href');
+ assert.ok(href?.endsWith('Desklink-Windows.msi'));
+ const response=await page.request.head(new URL(href,site).href);
+ assert.equal(response.status(),200);
+ assert.match(response.headers()['content-type'] ?? '',/^application\/octet-stream(?:;|$)/i);
+ assert.equal(response.headers()['content-disposition'],'attachment; filename="Desklink-Windows.msi"');
+ const saved=page.waitForEvent('download');
+ await link.click();
+ const download=await saved;
+ assert.equal(download.suggestedFilename(),'Desklink-Windows.msi');
+ const installer=await readFile(await download.path());
+ assert.equal(installer.subarray(0,8).toString('hex'),'d0cf11e0a1b11ae1');
+ if(process.env.DESK_PACKAGE){
+   assert.equal(createHash('sha256').update(installer).digest('hex'),
+     createHash('sha256').update(await readFile(process.env.DESK_PACKAGE)).digest('hex'));
+ }
  if(desk){
    await page.getByRole('button',{name:'Google로 로그인'}).click();
    await page.waitForURL(url=>url.origin==='https://word.junhyuk.site' && url.pathname==='/desklink-auth/' && /^[\w-]{43}$/.test(url.searchParams.get('challenge')||''));

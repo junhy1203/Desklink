@@ -296,7 +296,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
           <section className="deskCard">
             <div className="deskCardHeading"><span className="deskMetricIcon total"><Icon name="bolt" /></span><h2>빠른 작업</h2></div>
             <button className="deskTask" onClick={openRegister}><Icon name="add" /><span><strong>새 컴퓨터 등록</strong><small>원격으로 사용할 컴퓨터를 추가합니다.</small></span><Icon name="next" size={16} /></button>
-            <a className="deskTask" href={windowsDownload}><Icon name="download" /><span><strong>Windows 호스트 다운로드</strong><small>연결할 컴퓨터에 호스트를 설치합니다.</small></span><Icon name="next" size={16} /></a>
+            <a className="deskTask" href={windowsDownload} download><Icon name="download" /><span><strong>Windows 호스트 다운로드</strong><small>연결할 컴퓨터에 호스트를 설치합니다.</small></span><Icon name="next" size={16} /></a>
             {androidAvailable && <a className="deskTask" href={androidDownload} download><Icon name="phone" /><span><strong>Android 앱 다운로드</strong><small>Android에서 원격으로 연결합니다.</small></span><Icon name="next" size={16} /></a>}
           </section>
           {phase === "online" && <section className="deskCard">
@@ -326,7 +326,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
         </div> : page === "help" ? <div className="deskCard">
           <h2>Windows 호스트에 연결하기</h2>
           <p>연결할 컴퓨터에서 Desklink 호스트를 열고 Google 계정으로 등록하세요. 같은 계정으로 로그인한 뒤 온라인 컴퓨터를 선택하세요.</p>
-          <a href={windowsDownload}>Windows 호스트 다운로드</a>
+          <a href={windowsDownload} download>Windows 호스트 다운로드</a>
           {nativeAndroid && <p><a href={service}>브라우저에서 내 컴퓨터 열기</a></p>}
           {androidAvailable && <p><a href={androidDownload} download>Android 앱 다운로드</a></p>}
         </div> : page === "favorites" ? <div className="deskCard"><a href={service}>Google 계정으로 즐겨찾기 보기</a></div>
@@ -348,7 +348,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
         }}>
         <div className="deskCardHeading"><Logo size={32} /><h2>컴퓨터 등록</h2><button autoFocus className="deskIcon" aria-label="닫기" onClick={() => setRegistration(false)}><Icon name="close" /></button></div>
         <ol><li>연결할 Windows 컴퓨터에 Desklink 호스트를 설치합니다.</li><li>호스트에서 Google 계정을 추가합니다.</li><li>브라우저에서 같은 Google 계정을 선택하고 이 PC 등록을 누릅니다.</li></ol>
-        <a className="deskButton primary" href={windowsDownload}><Icon name="download" size={18} />Windows 호스트 다운로드</a>
+        <a className="deskButton primary" href={windowsDownload} download><Icon name="download" size={18} />Windows 호스트 다운로드</a>
       </section>
     </div>}
   </div>;
