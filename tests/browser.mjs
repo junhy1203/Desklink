@@ -10,8 +10,7 @@ const host = spawn(
   [
     "-listen",
     "127.0.0.1:0",
-    "-ffmpeg",
-    process.env.DESK_FFMPEG || "ffmpeg.exe",
+    ...(process.env.DESK_FFMPEG ? ["-ffmpeg", process.env.DESK_FFMPEG] : []),
   ],
   { cwd: root, windowsHide: true },
 );
@@ -76,10 +75,15 @@ try {
     .filter({ hasText: "초대 코드가 만료" })
     .waitFor();
   let event, nx, ny, sw, sh;
+  async function centerMouseOnTarget() {
+    target.stdin.write("center\n");
+    if (await event(/^MOUSE_(?:CENTERED|TARGET_OBSCURED)$/) !== "MOUSE_CENTERED")
+      throw Error("Native input target is obscured");
+  }
   if (!process.env.DESK_VIDEO_ONLY && !process.env.DESK_MONITOR_TEST) {
     target = spawn(path.join(root, "build/input-target.exe"), [], {
       cwd: root,
-      windowsHide: true,
+      windowsHide: false,
     });
     target.stderr.pipe(process.stderr);
     event = messages(target);
@@ -94,6 +98,13 @@ try {
   );
   await page.getByRole("status").filter({ hasText: "연결됨" }).waitFor();
   const video = page.locator("video");
+  async function lockGameMouse() {
+    await page.getByText("외부 장치 및 마우스", {exact:true}).evaluate(summary => {
+      if (!summary.parentElement.open) summary.click();
+    });
+    await page.getByRole("button", {name:"게임 마우스 고정",exact:true}).click();
+    await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+  }
   if(process.env.DESK_MONITOR_TEST){
     const menu=page.getByRole("button",{name:"세션 설정",exact:true});
     const drawer=page.locator(".sessionDrawer");
@@ -421,6 +432,37 @@ try {
       throw Error("view-only keyboard control active");
     await input.getByLabel("포인터 모드").selectOption("pad");
     await input.getByLabel(/포인터 감도/).fill("2");
+    if (event && process.env.DESK_GAME_INPUT) {
+      await input.getByLabel("포인터 모드").selectOption("direct");
+      await page.getByRole("button", {name:"닫기",exact:true}).click();
+      const box = await video.boundingBox();
+      const x = box.x + targetPosition.x, y = box.y + targetPosition.y;
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.dispatchMouseEvent", {type:"mousePressed",pointerType:"pen",button:"left",buttons:1,force:0.7,x,y,clickCount:1});
+      await event(/^PEN_DOWN$/);
+      await cdp.send("Input.dispatchMouseEvent", {type:"mouseReleased",pointerType:"pen",button:"left",buttons:0,x,y,clickCount:1});
+      await event(/^PEN_UP$/);
+      await cdp.detach();
+      await page.getByRole("button", {name:"세션 설정",exact:true}).click();
+      // The browser and remote host share a Windows cursor in this loopback test.
+      // Chromium can warp that cursor when acquiring lock, before the game click.
+      await lockGameMouse();
+      await centerMouseOnTarget();
+      await page.mouse.down({button:"left"});
+      await event(/^CLICK_DOWN$/);
+      await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
+      await page.mouse.down({button:"right"});
+      await event(/^RIGHT_DOWN$/);
+      await page.mouse.move(x+2,y+1);
+      await event(/^RELATIVE /);
+      await page.mouse.up({button:"left"});
+      await event(/^CLICK_UP$/);
+      await page.mouse.up({button:"right"});
+      await event(/^RIGHT_UP$/);
+      await page.evaluate(() => document.exitPointerLock());
+      await page.getByRole("button", {name:"세션 설정",exact:true}).click();
+      console.log("PASS PT_PEN, locked relative WM_INPUT and chorded left/right buttons");
+    }
     await input.getByLabel("포인터 모드").selectOption("direct");
     await input.locator("summary").click();
     const tune = page.locator(".stage .settings:not(.inputSettings)");
@@ -470,8 +512,10 @@ try {
     // A held key must be released even when the viewing tab vanishes.
     if (event) {
       await page.getByRole("button",{name:"커서",exact:true}).click();
-      await page.getByRole("button", {name:"닫기",exact:true}).click();
-      await video.click({ position: targetPosition });
+      await lockGameMouse();
+      await centerMouseOnTarget();
+      await page.mouse.down();
+      await page.mouse.up();
       await event(/^CLICK_DOWN$/);
       await event(/^CLICK_UP$/);
       await page.keyboard.down("a");

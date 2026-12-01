@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"log"
 	"math"
@@ -53,8 +54,10 @@ func (q Quality) args(d display) []string {
 	}
 	w := max(2, int(math.Round(float64(d.width)*ratio/2))*2)
 	h := max(2, int(math.Round(float64(d.height)*ratio/2))*2)
-	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect", w, h)
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source, "-fps_mode", "passthrough", "-delay", "0"}
+	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect:dup_frames=1", w, h)
+	// Fill missed capture intervals at the requested cadence before encoding.
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source,
+		"-r", strconv.Itoa(q.FPS), "-fps_mode", "cfr", "-delay", "0"}
 	rate := strconv.Itoa(q.Mbps) + "M"
 	bufferFrames := 1
 	if q.Preset == 3 {
@@ -65,17 +68,24 @@ func (q Quality) args(d display) []string {
 	}
 	return append(args, "-an", "-c:v", "h264_nvenc", "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-profile:v", "baseline", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
 }
-func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, updates chan Quality) {
+func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, last Quality, updates chan Quality) {
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
-		var q Quality
-		if !m.IsString || len(m.Data) > 512 || json.Unmarshal(m.Data, &q) != nil {
+		var message struct {
+			Quality
+			Refresh *bool
+		}
+		if !m.IsString || len(m.Data) > 512 || json.Unmarshal(m.Data, &message) != nil {
 			return
 		}
-		q, err := q.normalized()
+		q, err := message.Quality.normalized()
 		if err != nil {
 			return
 		}
 		q = limitQuality(ctx, q)
+		if q == last && message.Refresh != nil && !*message.Refresh {
+			return
+		}
+		last = q
 		select {
 		case <-updates:
 		default:
@@ -86,37 +96,180 @@ func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, updates chan Qu
 		}
 	})
 }
-func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality) error {
-	var seq uint16
+
+type videoClock struct {
+	sequence  uint16
+	timestamp uint32
+	started   bool
+}
+
+// Bound the burst on the network while leaving headroom for RTP overhead and
+// retransmissions. The small burst keeps ordinary frames at interactive latency.
+type videoPacer struct {
+	bytesPerSecond int64
+	next           time.Time
+	timer          *time.Timer
+}
+
+func (p *videoPacer) wait(ctx context.Context, payload int) error {
+	now := time.Now()
+	if p.next.Before(now) {
+		p.next = now
+	}
+	p.next = p.next.Add(time.Duration(int64(payload+80) * int64(time.Second) / p.bytesPerSecond))
+	delay := p.next.Sub(now) - 2*time.Millisecond
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	if p.timer == nil {
+		p.timer = time.NewTimer(delay)
+	} else {
+		p.timer.Reset(delay)
+	}
+	select {
+	case <-ctx.Done():
+		p.timer.Stop()
+		return ctx.Err()
+	case <-p.timer.C:
+		return nil
+	}
+}
+
+// Both capture processes can start in parallel. Only the one with its gate
+// open can write to the peer or advance its shared RTP clock.
+type capturePublisher struct {
+	ctx     context.Context
+	out     rtpWriter
+	clock   *videoClock
+	gate    <-chan struct{}
+	staged  chan<- struct{}
+	handoff <-chan struct{}
+	active  bool
+	offset  uint32
+	pacer   *videoPacer
+}
+
+func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
+	if !p.active {
+		close(p.staged)
+		select {
+		case <-p.ctx.Done():
+			return p.ctx.Err()
+		case <-p.gate:
+		}
+		p.active = true
+		if p.clock.started && int32(pkt.Timestamp-p.clock.timestamp) <= 0 {
+			p.offset = p.clock.timestamp + 1 - pkt.Timestamp
+		}
+	}
+	if p.pacer != nil {
+		if err := p.pacer.wait(p.ctx, len(pkt.Payload)); err != nil {
+			return err
+		}
+	}
+	packet := *pkt
+	p.clock.sequence++
+	packet.SequenceNumber = p.clock.sequence
+	packet.Timestamp += p.offset
+	p.clock.timestamp = packet.Timestamp
+	p.clock.started = true
+	if err := p.out.WriteRTP(&packet); err != nil {
+		return err
+	}
+	if packet.Marker {
+		select {
+		case <-p.handoff:
+			return context.Canceled
+		default:
+		}
+	}
+	return nil
+}
+
+type videoCapture struct {
+	stop    context.CancelFunc
+	done    <-chan error
+	ready   <-chan time.Time
+	staged  <-chan struct{}
+	gate    chan struct{}
+	handoff chan struct{}
+}
+
+func (p *videoCapture) close() {
+	p.stop()
+	<-p.done
+}
+
+func (p *videoCapture) finishFrame() {
+	close(p.handoff)
+	timer := time.NewTimer(60 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+		p.stop()
+	case <-timer.C:
+		p.close()
+	}
+}
+
+func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality, peerReady <-chan struct{}) error {
+	clock := new(videoClock)
 	start := time.Now()
-	failures := 0
-	for {
+	begin := func(q Quality, standby bool) *videoCapture {
 		child, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		// capture emits one readiness signal after forwarding its first access unit.
 		ready := make(chan time.Time, 1)
-		go func(current Quality) { done <- capture(child, track, &seq, start, displays, current, ready) }(q)
+		staged := make(chan struct{})
+		gate := make(chan struct{})
+		handoff := make(chan struct{})
+		if !standby {
+			close(gate)
+		}
+		writer := &capturePublisher{ctx: child, out: track, clock: clock, gate: gate, staged: staged, handoff: handoff,
+			pacer: &videoPacer{bytesPerSecond: int64(q.Mbps) * 200000},
+		}
+		go func() { done <- capture(child, writer, start, displays, q, ready) }()
+		return &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, handoff: handoff}
+	}
+	// Warm up capture during ICE and DTLS without publishing before connection.
+	current := begin(q, true)
+	connectionTimer := time.NewTimer(20 * time.Second)
+	select {
+	case <-ctx.Done():
+		connectionTimer.Stop()
+		current.close()
+		return ctx.Err()
+	case <-connectionTimer.C:
+		current.close()
+		return fmt.Errorf("ICE connection timed out")
+	case <-peerReady:
+		connectionTimer.Stop()
+		close(current.gate)
+	}
+	failures := 0
+	for {
+		if current == nil {
+			current = begin(q, false)
+		}
 		select {
 		case <-ctx.Done():
-			stop()
-			<-done
+			current.close()
 			return ctx.Err()
 		case next := <-updates:
-			stop()
-			<-done
+			if next == q {
+				log.Print("receiver requested video refresh")
+			} else {
+				log.Printf("receiver changed video settings: %dx%d, %d FPS, %d Mbps, P%d", next.Width, next.Height, next.FPS, next.Mbps, next.Preset)
+			}
 			q = next
-			failures = 0
 		case <-displays.changed:
-			stop()
-			<-done
-			failures = 0
-		case err := <-done:
-			stop()
+		case err := <-current.done:
+			current.stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			select {
-			case firstFrame := <-ready:
+			case firstFrame := <-current.ready:
 				if time.Since(firstFrame) >= 10*time.Second {
 					failures = 0
 				}
@@ -127,19 +280,52 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			if failures >= 4 {
 				return fmt.Errorf("capture recovery exhausted")
 			}
-		}
-		displays.controls.suspend(true)
-		if failures > 0 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(time.Duration(failures) * 350 * time.Millisecond):
 			}
+			current = nil
+			// A newer target may have arrived while the encoder was down.
+			select {
+			case q = <-updates:
+				failures = 0
+			default:
+			}
+			continue
 		}
-		// A newer target may have arrived while the old encoder was exiting.
+		failures = 0
+		next := begin(q, true)
+		timer := time.NewTimer(1500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			next.close()
+			current.close()
+			return ctx.Err()
+		case <-next.staged:
+			timer.Stop()
+			current.finishFrame()
+			close(next.gate)
+			current = next
+			continue
+		case <-current.done:
+			timer.Stop()
+			current.stop()
+			close(next.gate)
+			current = next
+			continue
+		case <-next.done:
+			timer.Stop()
+			next.stop()
+		case <-timer.C:
+			next.close()
+		}
+		// Some GPUs cannot briefly run an extra encoder.
+		current.close()
+		current = nil
 		select {
 		case q = <-updates:
-			failures = 0
 		default:
 		}
 	}

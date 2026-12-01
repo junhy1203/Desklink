@@ -16,8 +16,14 @@ import (
 	"unsafe"
 )
 
-const encoderSHA256 = "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"
-const encoderSize = 110590976
+const (
+	encoderVersion       = "2026-11-26-git-17de9f8597"
+	encoderBuild         = "ffmpeg-" + encoderVersion + "-essentials_build"
+	encoderURL           = "https://github.com/GyanD/codexffmpeg/releases/download/" + encoderVersion + "/" + encoderBuild + ".zip"
+	encoderArchiveSHA256 = "22b6818d6f3e53fa7b1fea9478f8a6f85f4db1f7af500387496701b09bf64e56"
+	encoderSHA256        = "21364f84504cff819954046b5664509cbac0f70dc23392f11a6310c9fc56672b"
+	encoderSize          = 111684096
+)
 
 func verifyEncoder(path string) error {
 	file, err := os.Open(path)
@@ -47,16 +53,16 @@ func dialog(message string) {
 	body, _ := windows.UTF16PtrFromString(message)
 	windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x40)
 }
-func encoderPath() (string, error) {
+func encoderPath(graphical bool) (string, error) {
 	if v := os.Getenv("DESK_FFMPEG"); v != "" {
 		return v, nil
 	}
 	base := os.Getenv("LOCALAPPDATA")
-	installed := filepath.Join(base, "RemoteDeskTools", "ffmpeg-9.1-essentials_build", "bin", "ffmpeg.exe")
+	installed := filepath.Join(base, "RemoteDeskTools", encoderBuild, "bin", "ffmpeg.exe")
 	if err := verifyEncoder(installed); err == nil {
 		return installed, nil
 	}
-	dir := filepath.Join(base, "Desklink", "encoder-9.1")
+	dir := filepath.Join(base, "Desklink", "encoder-"+encoderVersion)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -64,9 +70,11 @@ func encoderPath() (string, error) {
 	if err := verifyEncoder(dest); err == nil {
 		return dest, nil
 	}
-	dialog("첫 실행에 필요한 FFmpeg 9.1을 다운로드합니다 (약 120 MB). 완료되면 호스트 창이 열립니다.")
+	if graphical {
+		dialog("정지 화면에서도 설정한 FPS를 유지하는 영상 엔진을 다운로드합니다 (약 121 MB).")
+	}
 	client := http.Client{Timeout: 4 * time.Minute}
-	resp, err := client.Get("https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip")
+	resp, err := client.Get(encoderURL)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +93,7 @@ func encoderPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd" {
+	if hex.EncodeToString(hash.Sum(nil)) != encoderArchiveSHA256 {
 		return "", fmt.Errorf("FFmpeg archive hash mismatch")
 	}
 	archive, err := zip.OpenReader(temp.Name())

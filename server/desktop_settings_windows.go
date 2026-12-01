@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 const hostVersion = "1.0"
@@ -93,36 +92,6 @@ func (p *profile) setRunning(running, restart bool) {
 			}
 		}
 	}
-}
-
-func startupEnabled() bool {
-	key, err := registry.OpenKey(registry.CURRENT_USER, startupKey, registry.QUERY_VALUE)
-	if err != nil {
-		return false
-	}
-	defer key.Close()
-	_, _, err = key.GetStringValue("DesklinkHost")
-	return err == nil
-}
-
-func setStartup(enabled bool) error {
-	key, err := registry.OpenKey(registry.CURRENT_USER, startupKey, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	defer key.Close()
-	if !enabled {
-		err = key.DeleteValue("DesklinkHost")
-		if err == registry.ErrNotExist {
-			return nil
-		}
-		return err
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	return key.SetStringValue("DesklinkHost", `"`+executable+`" -tray-start`)
 }
 
 func windowsVersion() string {

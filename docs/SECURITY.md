@@ -16,7 +16,7 @@
 
 ## 서버 변경 적용 범위
 
-[MultiServer 패치](../infrastructure/desklink-companion-ipados-security.patch)는 Desklink R1 호환 런타임 파일 여섯 개의 변경분이다. MultiServer 저장소 루트에서 기존 변경을 확인한 뒤 `git apply --check`로 적용 가능 여부를 확인할 수 있다. R1 릴리스 소스를 재현한 로컬 복사본에 패치를 적용하고 파일 내용을 대조했다. 운영 서버에는 이번 패치를 아직 적용하지 않았으며, 이 변경에 의존하는 iPad 클라우드 로그인과 실제 접속도 아직 확인되지 않았다.
+[MultiServer 패치](../infrastructure/desklink-companion-ipados-security.patch)는 Desklink R1 호환 런타임 파일 여섯 개의 변경분이다. R1 릴리스 소스를 재현한 로컬 복사본에 패치를 적용하고 파일 내용을 대조했다. 운영 릴리스 `0.1.5-desklink-ios-followup-20261129-r2`에는 Word 로그인 브리지와 OAuth 런타임의 iOS 앱 복귀 변경이 적용됐다. 공개 경로에서 인증 요청 전달을 검증했으며 실제 Apple 기기에서 Google 계정 로그인 완료는 확인이 필요하다. 나머지 패치 파일은 이 릴리스 범위에서 제외됐다.
 
 ## 남은 항목
 

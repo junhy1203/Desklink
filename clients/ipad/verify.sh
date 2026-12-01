@@ -25,7 +25,7 @@ with (pathlib.Path(scratch) / "profile.plist").open("rb") as stream:
 expected = team + "." + bundle
 valid = (
     info["CFBundleIdentifier"] == bundle
-    and info["UIDeviceFamily"] == [2]
+    and set(info["UIDeviceFamily"]) == {1, 2}
     and signed.get("application-identifier") == expected
     and signed.get("com.apple.developer.team-identifier") == team
     and not signed.get("get-task-allow")

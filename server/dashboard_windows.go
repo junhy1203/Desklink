@@ -15,13 +15,14 @@ import (
 )
 
 type dashboardProcess struct {
-	mu      sync.Mutex
-	address string
-	token   string
-	command *exec.Cmd
-	control io.WriteCloser
-	done    chan struct{}
-	closed  bool
+	mu          sync.Mutex
+	address     string
+	token       string
+	command     *exec.Cmd
+	control     io.WriteCloser
+	done        chan struct{}
+	closed      bool
+	lastRestart time.Time
 }
 
 func (d *dashboardProcess) show(settings bool) error {
@@ -73,13 +74,23 @@ func (d *dashboardProcess) show(settings bool) error {
 		err := cmd.Wait()
 		close(done)
 		d.mu.Lock()
-		if d.command == cmd {
+		current := d.command == cmd
+		if current {
 			d.command, d.control, d.done = nil, nil, nil
 		}
 		closed := d.closed
+		restart := current && !closed && err != nil && time.Since(d.lastRestart) >= time.Minute
+		if restart {
+			d.lastRestart = time.Now()
+		}
 		d.mu.Unlock()
 		if err != nil && !closed {
 			log.Printf("Desklink 대시보드 종료: %v", err)
+		}
+		if restart {
+			if err := d.show(settings); err != nil {
+				log.Printf("대시보드 복구 실패: %v", err)
+			}
 		}
 	}()
 	return nil

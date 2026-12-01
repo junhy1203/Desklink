@@ -33,7 +33,6 @@ func approvedCloudMedia(t *testing.T, trickle, direct bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	answer := make(chan webrtc.SessionDescription, 1)
-	ended := make(chan struct{}, 1)
 	var candidateMu sync.Mutex
 	var viewerCandidates []webrtc.ICECandidateInit
 	hostCandidates := make(chan webrtc.ICECandidateInit, 64)
@@ -85,8 +84,6 @@ func approvedCloudMedia(t *testing.T, trickle, direct bool) {
 				t.Error("wrong session")
 			}
 			answer <- b.Answer
-		case "/api/desklink/end":
-			ended <- struct{}{}
 		default:
 			t.Error("unexpected signal")
 		}
@@ -213,8 +210,8 @@ media:
 	}
 	cancel()
 	select {
-	case <-ended:
+	case <-finished:
 	case <-time.After(5 * time.Second):
-		t.Fatal("cloud session did not close")
+		t.Fatal("host media did not stop")
 	}
 }

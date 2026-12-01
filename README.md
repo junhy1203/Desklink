@@ -2,11 +2,15 @@
 
 ## Google 계정으로 시작
 
-Windows 호스트에서 **DesklinkHost.exe → Google 계정 추가 → 이 PC 등록**을 선택한다. 수신 기기에서는 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인하고 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 기존 Word 주소에서도 등록한 PC에 연결할 수 있다. [다운로드, 다중 계정과 영상 설정](docs/google-connect.md)
+Windows에서는 [Desklink 설치·업데이트 MSI](https://word.junhyuk.site/desklink/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 Windows 작업 스케줄러에 즉시 실행되는 로그온 작업을 등록한다. 로그인한 계정이 화면을 잠가도 호스트는 계속 실행된다. 재부팅 후 첫 로그인과 Windows 보안 화면은 운영체제가 처리한다.
 
-Desklink는 Windows PC의 화면을 웹과 Android에서 보고 조작하는 단일 세션 원격 데스크톱이다. Windows 호스트는 자체 창에서 대시보드를 표시하며 앱 내부 렌더링에 WebView2 Runtime을 사용한다. [리뉴얼 빌드 및 검증 기록](docs/renewal-validation.md)에서 로컬 산출물, 스크린샷, 지원 범위를 확인할 수 있다.
+웹·Android·iPhone·iPad에서 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인한 뒤 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 이미 연결 중이면 최대 두 기기까지 **함께 보기**를 선택할 수 있다. 각 뷰어는 영상 품질과 표시할 모니터를 따로 설정할 수 있다. [계정 및 영상 설정](docs/google-connect.md)
 
-iPad 전용 SwiftUI 클라이언트의 빌드, 서명 및 기기 설치 절차는 [iPadOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다. [보안 점검](docs/SECURITY.md)에 플랫폼별 수정과 검증 범위를 기록했다.
+iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드와 서명, 설치 방법은 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다.
+
+## GitHub 릴리스
+
+`main`의 검증된 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 설치 파일 워크플로가 Windows MSI, Android APK 및 SHA-256 목록을 같은 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 첨부한다. Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
 
 ## 이 PC에서 시작
 
@@ -18,7 +22,7 @@ Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호�
 
 ### Windows 시작
 
-프로젝트 루트의 PowerShell에서 실행한다. 빌드된 호스트와 웹 앱, 사용자별 도구 캐시의 FFmpeg를 사용한다.
+프로젝트 루트의 PowerShell에서 실행한다. 빌드된 호스트와 웹 앱을 사용하며, 첫 실행에 영상 엔진을 사용자별 캐시에 설치한다.
 
 ```powershell
 .\infrastructure\start.ps1
@@ -47,7 +51,7 @@ Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호�
 ## 새 Windows 11 PC에서 빌드
 
 - 개발 도구는 CMake 3.21 이상, Visual Studio 2022 C++ 데스크톱 워크로드 및 Windows SDK, Go 1.25 이상, Node.js 22.12 이상이 필요하다. 이 PC에서는 CMake 4.1.2, Zig 0.13.0의 Clang, Go 1.27.4, Node.js 24.22.1로 빌드했다.
-- 인터랙티브 Windows 세션, NVIDIA GPU와 호환되는 드라이버, `ddagrab`과 `h264_nvenc`를 포함한 FFmpeg가 필요하다. 실측 환경은 FFmpeg 9.1 Essentials다. FFmpeg는 PATH 또는 `DESK_FFMPEG` 환경변수로 지정한다.
+- 인터랙티브 Windows 세션과 NVIDIA GPU 및 호환 드라이버가 필요하다. 호스트는 `gfxcapture`의 `dup_frames`와 `h264_nvenc`를 지원하는 FFmpeg 빌드를 내려받고 체크섬을 확인한다. 같은 기능을 지원하는 FFmpeg는 `DESK_FFMPEG`로 지정할 수 있다.
 - Go와 웹 의존성은 `server/go.mod`, `go.sum`, `clients/web/package-lock.json`에 고정했다. 웹 정적 파일은 호스트가 직접 제공한다.
 
 프로젝트 루트에서 실행한다. 다음은 MSVC용 구성이다.
@@ -89,7 +93,6 @@ Copy-Item build/cmake-zig/desk-input.exe,build/cmake-zig/input-target.exe build 
 시험 창은 **시험 종료**, 제목 표시줄의 **×**, **Esc**, **Alt+F4**로 닫을 수 있다. 조작하지 않아도 시작한 지 3분이 지나면 시험 창 프로세스가 종료된다. 실제 사용자 세션을 종료하려면 제어 메뉴의 **연결 종료**를 사용한다.
 
 ```powershell
-$env:DESK_FFMPEG = "$env:LOCALAPPDATA\RemoteDeskTools\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe"
 node tests/browser.mjs
 # 테스트 호스트의 인코더만 중단하여 자동 복구까지 확인
 $env:DESK_RECOVERY = '1'

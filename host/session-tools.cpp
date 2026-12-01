@@ -6,22 +6,28 @@
 
 // OpenClipboard needs a real owner window when replacing clipboard data.
 int clipboard(bool writing) {
+  // The wire limit is 8,192 UTF-16 units with LF line endings. Windows stores CRLF.
+  constexpr size_t maxUnits = 16384;
   HWND owner = CreateWindowExW(0, L"STATIC", L"Desklink clipboard", 0, 0, 0, 0,
-                               0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+                               0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!owner)
     return 2;
-  wchar_t text[8193]{};
-  size_t count = writing ? fread(text, sizeof(wchar_t), 8193, stdin) : 0;
-  if (count > 8192)
-    return 2;
+  wchar_t text[maxUnits + 1]{};
+  size_t count = writing ? fread(text, sizeof(wchar_t), maxUnits + 1, stdin) : 0;
+  if (count > maxUnits || ferror(stdin)) {
+    DestroyWindow(owner);
+    return 6;
+  }
   bool opened = false;
-  for (int i = 0; i < 8 && !opened; ++i) {
+  for (int i = 0; i < 24 && !opened; ++i) {
     opened = !!OpenClipboard(owner);
     if (!opened)
       Sleep(8);
   }
-  if (!opened)
+  if (!opened) {
+    DestroyWindow(owner);
     return 3;
+  }
   int result = 0;
   if (writing) {
     auto mem = GlobalAlloc(GMEM_MOVEABLE, (count + 1) * sizeof(wchar_t));
@@ -43,11 +49,11 @@ int clipboard(bool writing) {
       result = IsClipboardFormatAvailable(CF_UNICODETEXT) ? 5 : 0;
     else {
       size_t limit = GlobalSize(mem) / sizeof(wchar_t);
-      size_t n = wcsnlen(ptr, limit < 8193 ? limit : 8193);
-      if (n > 8192 || n == limit)
+      size_t n = wcsnlen(ptr, limit < maxUnits + 1 ? limit : maxUnits + 1);
+      if (n > maxUnits)
+        result = 6;
+      else if (n == limit || fwrite(ptr, sizeof(wchar_t), n, stdout) != n)
         result = 5;
-      else
-        fwrite(ptr, sizeof(wchar_t), n, stdout);
       GlobalUnlock(mem);
     }
   }

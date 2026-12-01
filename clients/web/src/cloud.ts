@@ -1,4 +1,5 @@
 const deskOrigin = location.origin === "https://desk.junhyuk.site";
+export const iPadApp = navigator.userAgent.includes("DesklinkiPad/");
 const androidApp = deskOrigin && location.pathname.startsWith("/app-android/") &&
   navigator.userAgent.includes("DesklinkAndroid/");
 export const onlineApp = deskOrigin || location.pathname.startsWith("/desklink/");
@@ -97,6 +98,12 @@ export async function login(switchAccount = false) {
   });
 }
 export class SignalingUnavailable extends Error {}
+export class CloudSessionEnded extends Error {}
+export class DeviceBusy extends Error {
+  constructor(readonly replaceSession: string, readonly canView: boolean) {
+    super("이 PC에서 다른 연결을 사용 중입니다.");
+  }
+}
 
 export async function cloud(action: string, input: object = {}) {
   const res = await fetch("/api/desklink/" + action, {
@@ -108,6 +115,12 @@ export async function cloud(action: string, input: object = {}) {
   if (res.status === 502 || res.status === 503 || res.status === 504)
     throw new SignalingUnavailable("연결 서버가 잠시 응답하지 않습니다.");
   const value = await res.json();
+  if (action === "offer" && res.status === 409 && value.error?.code === "already-exists" &&
+      typeof value.error.replaceSession === "string") {
+    throw new DeviceBusy(value.error.replaceSession, value.error.canView === true);
+  }
+  if (action === "state" && res.status === 404 && value.error?.code === "not-found")
+    throw new CloudSessionEnded(value.error.message || "기기가 오프라인이거나 세션이 종료됐습니다.");
   if (!res.ok) throw Error(value.error?.message || "서버 요청에 실패했습니다.");
   return value;
 }

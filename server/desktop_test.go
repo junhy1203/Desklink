@@ -84,7 +84,9 @@ func TestQualityLimits(t *testing.T) {
 		}
 	}
 	q, e := (Quality{Width: 1280, Height: 720, FPS: 30, Mbps: 8, Preset: 1}).normalized()
-	if e != nil || !strings.Contains(strings.Join(q.args(display{1, 2360, 1640}), " "), "width=1036:height=720") {
-		t.Fatal("encoder scale arguments")
+	args := strings.Join(q.args(display{1, 2360, 1640}), " ")
+	if e != nil || !strings.Contains(args, "width=1036:height=720") ||
+		!strings.Contains(args, ":dup_frames=1 -r 30 -fps_mode cfr") {
+		t.Fatal("encoder scale or fixed cadence arguments")
 	}
 }

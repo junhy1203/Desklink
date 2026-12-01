@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"testing"
 
@@ -13,6 +14,42 @@ type packetCapture struct{ packets []*rtp.Packet }
 func (c *packetCapture) WriteRTP(p *rtp.Packet) error {
 	c.packets = append(c.packets, p.Clone())
 	return nil
+}
+
+func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
+	sink := new(packetCapture)
+	clock := new(videoClock)
+	activeGate := make(chan struct{})
+	close(activeGate)
+	active := &capturePublisher{ctx: context.Background(), out: sink, clock: clock, gate: activeGate, staged: make(chan struct{})}
+	if err := active.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 4000}}); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	staged := make(chan struct{})
+	next := &capturePublisher{ctx: context.Background(), out: sink, clock: clock, gate: gate, staged: staged}
+	done := make(chan error, 1)
+	source := &rtp.Packet{Header: rtp.Header{Timestamp: 3800}}
+	go func() {
+		if err := next.WriteRTP(source); err != nil {
+			done <- err
+			return
+		}
+		done <- next.WriteRTP(source)
+	}()
+	<-staged
+	if err := active.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 4100}}); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for i, packet := range sink.packets[2:] {
+		if packet.Timestamp != 4101 || packet.SequenceNumber != uint16(3+i) {
+			t.Fatalf("handoff fragment %d timestamp %d, sequence %d", i, packet.Timestamp, packet.SequenceNumber)
+		}
+	}
 }
 
 func TestLargeAVCAccessUnit(t *testing.T) {

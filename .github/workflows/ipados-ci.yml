@@ -37,6 +37,15 @@ jobs:
         run: |
           set -o pipefail
           xcrun swift test --package-path clients/ipad --scratch-path build/ipad/policy 2>&1 | tee build/ipad/policy-tests.log
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Build shared web viewer and loopback video fixture
+        run: |
+          npm ci --prefix clients/web
+          npm run build --prefix clients/web
+          (cd server && go build -o ../build/ipad/smoke-host ../tests/ipad-web-smoke.go)
       - name: Install and launch on an iPad simulator
         run: |
           set -euo pipefail
@@ -54,6 +63,25 @@ jobs:
           xcrun simctl ui "$device" appearance light
           sleep 2
           xcrun simctl io "$device" screenshot build/ipad/dashboard-light.png
+          xcrun simctl terminate "$device" site.junhyuk.desklink.ipad
+          build/ipad/smoke-host clients/web/dist > build/ipad/simulator-connection.log 2>&1 &
+          host=$!
+          trap 'kill "$host" 2>/dev/null || true' EXIT
+          for attempt in {1..20}; do
+            if grep -q 'LISTEN http://' build/ipad/simulator-connection.log; then break; fi
+            sleep 0.2
+          done
+          url="$(sed -n 's/.*LISTEN \(http:.*\)/\1/p' build/ipad/simulator-connection.log)"
+          [[ -n "$url" ]]
+          launch="$(SIMCTL_CHILD_DESKLINK_SIMULATOR_URL="$url" xcrun simctl launch "$device" site.junhyuk.desklink.ipad)"
+          for attempt in {1..40}; do
+            kill -0 "${launch##*: }"
+            if grep -q 'first frame 160x96 RGB ' build/ipad/simulator-connection.log; then break; fi
+            sleep 1
+          done
+          xcrun simctl io "$device" screenshot build/ipad/dashboard-connected.png
+          cat build/ipad/simulator-connection.log
+          grep -q 'first frame 160x96 RGB ' build/ipad/simulator-connection.log
       - name: Preserve build result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -63,6 +91,7 @@ jobs:
             build/ipad/simulator.log
             build/ipad/policy-tests.log
             build/ipad/simulator-launch.log
+            build/ipad/simulator-connection.log
             build/ipad/dashboard-*.png
             build/ipad/derived/Build/Products/Debug-iphonesimulator/Desklink.app
           retention-days: 7

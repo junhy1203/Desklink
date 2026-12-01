@@ -1,0 +1,127 @@
+name: Windows and Android release installers
+
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desklink-installers-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  installers:
+    if: github.repository == 'junhy1203/Desklink' && github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify the release source and version
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE) { throw 'Release tags must point to a commit on main.' }
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Use a vMAJOR.MINOR.PATCH release tag.'
+          }
+          $version = [version]$env:GITHUB_REF_NAME.Substring(1)
+          $androidCode = 1L + (($version.Major * 256L + $version.Minor) * 65536L) + $version.Build
+          if ($version.Major -gt 255 -or $version.Minor -gt 255 -or $version.Build -gt 65535 -or $androidCode -gt 2100000000) {
+            throw 'Release version is outside MSI/APK limits.'
+          }
+          "DESKLINK_VERSION=$version","DESKLINK_ANDROID_VERSION_CODE=$androidCode" >> $env:GITHUB_ENV
+      - name: Build the web viewer
+        working-directory: clients/web
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+      - name: Build and test the Windows host
+        run: |
+          cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/native --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item build/native/Release/desk-input.exe build/desk-input.exe
+          Set-Location server
+          go test ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags "-H=windowsgui" -o ../build/DesklinkHost-release.exe .
+      - name: Package the Windows MSI
+        run: ./infrastructure/package.ps1 -WebDestination build/release-site -HostExecutable build/DesklinkHost-release.exe -WindowsInstaller -Version $env:DESKLINK_VERSION
+      - name: Build and verify the signed Android APK
+        env:
+          DESKLINK_ANDROID_KEYSTORE_BASE64: ${{ secrets.DESKLINK_ANDROID_KEYSTORE_BASE64 }}
+          DESKLINK_ANDROID_STORE_PASSWORD: ${{ secrets.DESKLINK_ANDROID_STORE_PASSWORD }}
+          DESKLINK_ANDROID_KEY_PASSWORD: ${{ secrets.DESKLINK_ANDROID_KEY_PASSWORD }}
+          DESKLINK_ANDROID_KEY_ALIAS: ${{ vars.DESKLINK_ANDROID_KEY_ALIAS }}
+        run: |
+          if (!$env:DESKLINK_ANDROID_KEYSTORE_BASE64) { throw 'Configure DESKLINK_ANDROID_KEYSTORE_BASE64 for release signing.' }
+          if (!(Test-Path "$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat") -or !(Test-Path "$env:ANDROID_HOME/platforms/android-34/android.jar")) {
+            & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'build-tools;36.0.0' 'platforms;android-34'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $keystore = Join-Path $env:RUNNER_TEMP 'desklink-release.keystore'
+          try {
+            [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:DESKLINK_ANDROID_KEYSTORE_BASE64))
+            Remove-Item Env:DESKLINK_ANDROID_KEYSTORE_BASE64
+            $alias = $env:DESKLINK_ANDROID_KEY_ALIAS
+            if (!$alias) { $alias = 'desklink' }
+            ./clients/android/build.ps1 -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME_17_X64 -WebDist clients/web/dist `
+              -SigningKey $keystore -KeyAlias $alias -VersionCode $env:DESKLINK_ANDROID_VERSION_CODE -VersionName $env:DESKLINK_VERSION
+          } finally {
+            if (Test-Path -LiteralPath $keystore) { Remove-Item -LiteralPath $keystore }
+          }
+      - name: Stage both verified installers
+        run: |
+          New-Item -ItemType Directory build/release | Out-Null
+          Copy-Item build/release-site/Desklink-Windows.msi build/release/
+          Copy-Item build/android/Desklink.apk build/release/Desklink-Android.apk
+          Get-ChildItem build/release -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content build/release/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desklink-release-installers
+          path: build/release/*
+          if-no-files-found: error
+
+  release:
+    needs: installers
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Attach the same build of both installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name desklink-release-installers --dir release
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          tag="$GITHUB_REF_NAME"
+          assets=(release/Desklink-Windows.msi release/Desklink-Android.apk release/SHA256SUMS.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber "${assets[@]}"
+          else
+            gh release create "$tag" --verify-tag --generate-notes "${assets[@]}"
+          fi

@@ -44,4 +44,10 @@ final class DesklinkPolicyTests: XCTestCase {
         XCTAssertTrue(DesklinkPolicy.token(second))
         XCTAssertNotEqual(first, second)
     }
+
+    func testWebLoginReturnsOnlyToDeskOriginWithOneTimeCode() {
+        let result = DesklinkPolicy.webLoginReturn(code: code)
+        XCTAssertEqual(result?.absoluteString, "https://desk.junhyuk.site/?code=" + code)
+        XCTAssertNil(DesklinkPolicy.webLoginReturn(code: "invalid&redirect=https://example.test"))
+    }
 }

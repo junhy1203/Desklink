@@ -71,6 +71,29 @@ func TestInputLanes(t *testing.T) {
 	}
 }
 
+func TestRestartingVideoOnSameDisplayKeepsInputEnabled(t *testing.T) {
+	var output bytes.Buffer
+	c := controls{pipe: &output, suspended: true}
+	c.activateDisplay(1)
+	c.activateDisplay(1)
+	packet := [16]byte{1, 8, 0, 0, 1}
+	c.accept("control", packet[:])
+	if output.Len() != 32 || output.Bytes()[1] != 12 || output.Bytes()[17] != 8 {
+		t.Fatal("same-display restart reset input or blocked touch")
+	}
+	c.suspend(true)
+	packet[4]++
+	c.accept("control", packet[:])
+	if output.Len() != 48 || output.Bytes()[33] != 5 {
+		t.Fatal("display switch failed to release and suspend input")
+	}
+	c.activateDisplay(2)
+	c.accept("control", packet[:])
+	if output.Len() != 80 || output.Bytes()[49] != 12 || output.Bytes()[65] != 8 {
+		t.Fatal("new display did not restore input")
+	}
+}
+
 func TestSessionPermissionsAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

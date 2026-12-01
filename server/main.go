@@ -21,18 +21,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 )
 
-var ffmpeg = flag.String("ffmpeg", "ffmpeg.exe", "FFmpeg with ddagrab and h264_nvenc")
+var ffmpeg = flag.String("ffmpeg", "", "FFmpeg with gfxcapture dup_frames and h264_nvenc (defaults to the pinned build)")
 var input = flag.String("input", "build/desk-input.exe", "Windows input helper")
 var web = flag.String("web", "clients/web/dist", "built web assets")
 var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
 var usbMediaPort = flag.Int("usb-media-port", 0, "optional loopback-only ICE-TCP port for an ADB reverse tunnel")
 var desktop = flag.Bool("desktop", false, "open the local host app")
 var trayStart = flag.Bool("tray-start", false, "start the Windows host in the notification area")
+var startupMaintenance = flag.String("startup-maintenance", "", "installer startup maintenance")
 var cert = flag.String("cert", "", "TLS certificate")
 var keyFile = flag.String("key", "", "TLS private key")
 var fps = flag.Int("fps", 60, "capture FPS (1..120)")
@@ -50,14 +52,17 @@ func secret(n int) string {
 
 type admission struct {
 	sync.Mutex
-	code, id string
-	viewer   string
-	expires  time.Time
-	decision chan bool
-	active   bool
-	paused   bool
-	stop     context.CancelFunc
-	opening  chan struct{}
+	code, id   string
+	viewer     string
+	accountID  string
+	approved   bool
+	spectators int
+	expires    time.Time
+	decision   chan bool
+	active     bool
+	paused     bool
+	stop       context.CancelFunc
+	opening    chan struct{}
 }
 
 func (a *admission) pair() {
@@ -92,6 +97,8 @@ func (a *admission) clear() {
 	a.stop = nil
 	a.id = ""
 	a.viewer = ""
+	a.accountID = ""
+	a.approved = false
 	a.decision = nil
 }
 func (a *admission) command(s string) {
@@ -112,11 +119,13 @@ func (a *admission) command(s string) {
 }
 
 type offer struct {
-	Quality Quality
-	Version int
-	Code    string
-	SDP     webrtc.SessionDescription
-	Trickle bool
+	Quality    Quality
+	Version    int
+	Code       string
+	SDP        webrtc.SessionDescription
+	Trickle    bool
+	ViewOnly   bool
+	iceServers []webrtc.ICEServer
 }
 
 func sameOrigin(r *http.Request) bool {
@@ -159,6 +168,7 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil || req.Version != 1 || req.SDP.Type != webrtc.SDPTypeOffer {
 		return
 	}
+	req.ViewOnly = false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	id, decision, ok := a.claim(req.Code, cancel)
@@ -200,6 +210,12 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 }
 func main() {
 	flag.Parse()
+	if *startupMaintenance != "" {
+		if err := maintainStartup(*startupMaintenance); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *usbMediaPort < 0 || *usbMediaPort > 65535 {
 		log.Fatal("invalid USB media port")
 	}
@@ -212,10 +228,36 @@ func main() {
 		}
 		os.Chdir(filepath.Dir(exe))
 	}
-	if *desktop && *ffmpeg == "ffmpeg.exe" {
-		path, err := encoderPath()
+	if *desktop {
+		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
+		lock, err := windows.CreateMutex(nil, false, name)
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			if lock != 0 {
+				windows.CloseHandle(lock)
+			}
+			if !*trayStart && !focusRunningDashboard() {
+				dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
+			}
+			return
+		}
 		if err != nil {
-			dialog(err.Error())
+			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
+		}
+		defer windows.CloseHandle(lock)
+		dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
+		if os.MkdirAll(dir, 0700) == nil {
+			if f, err := os.OpenFile(filepath.Join(dir, "host-crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+				_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+				_ = f.Close()
+			}
+		}
+	}
+	if *ffmpeg == "" {
+		path, err := encoderPath(*desktop && !*trayStart)
+		if err != nil {
+			if *desktop && !*trayStart {
+				dialog(err.Error())
+			}
 			log.Fatal(err)
 		}
 		*ffmpeg = path
@@ -263,28 +305,13 @@ func main() {
 		if !net.ParseIP(host).IsLoopback() || tls {
 			log.Fatal("desktop manager requires loopback HTTP")
 		}
-		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
-		lock, err := windows.CreateMutex(nil, false, name)
 		managerFile := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink", "manager.bin")
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			if lock != 0 {
-				windows.CloseHandle(lock)
-			}
-			if !focusRunningDashboard() {
-				dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
-			}
-			return
-		}
-		if err != nil {
-			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
-		}
-		defer windows.CloseHandle(lock)
 		p, err := newProfile(a)
 		if err != nil {
 			log.Fatal(err)
 		}
 		defer p.cancel()
-		log.SetOutput(io.MultiWriter(os.Stderr, &p.logs))
+		log.SetOutput(io.MultiWriter(&p.logs, os.Stderr))
 		log.Print("Desklink Windows 호스트 시작")
 		b, err := json.Marshal(map[string]string{"Addr": ln.Addr().String(), "Token": p.token})
 		if err == nil {

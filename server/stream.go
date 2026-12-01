@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -28,6 +30,7 @@ type controls struct {
 	lastPointerReset uint32 // Most recent ordered click or release-all.
 	closed           bool
 	suspended        bool
+	activeDisplay    uint64
 }
 
 func (c *controls) suspend(on bool) {
@@ -44,7 +47,7 @@ func (c *controls) suspend(on bool) {
 func (c *controls) activateDisplay(handle uint64) {
 	c.Lock()
 	defer c.Unlock()
-	if c.closed {
+	if c.closed || (!c.suspended && c.activeDisplay == handle) {
 		return
 	}
 	var b [16]byte
@@ -52,6 +55,9 @@ func (c *controls) activateDisplay(handle uint64) {
 	binary.LittleEndian.PutUint64(b[8:], handle)
 	n, err := c.pipe.Write(b[:])
 	c.suspended = err != nil || n != len(b)
+	if !c.suspended {
+		c.activeDisplay = handle
+	}
 }
 
 func (c *controls) accept(label string, b []byte) {
@@ -70,7 +76,7 @@ func (c *controls) accept(label string, b []byte) {
 		if op != 1 {
 			return
 		}
-	} else if label != "control" || op < 2 || op > 11 {
+	} else if label != "control" || (op != 13 && op != 14 && (op < 2 || op > 11)) {
 		return
 	}
 	seq := binary.LittleEndian.Uint32(b[4:8])
@@ -94,6 +100,7 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 	ctx, stop := context.WithCancel(parent)
 	var mu sync.Mutex
 	local := []webrtc.ICECandidateInit{}
+	changed := make(chan struct{}, 1)
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate == nil {
 			return
@@ -102,12 +109,16 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 		defer mu.Unlock()
 		if len(local) < 64 {
 			local = append(local, candidate.ToJSON())
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(500 * time.Millisecond)
+		ticker := time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
 		seen := make(map[string]bool)
 		for ctx.Err() == nil {
@@ -131,6 +142,7 @@ func exchangeICE(parent context.Context, pc *webrtc.PeerConnection, exchange fun
 			select {
 			case <-ctx.Done():
 				return
+			case <-changed:
 			case <-ticker.C:
 			}
 		}
@@ -167,7 +179,18 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if cloud != nil {
 		config.ICEServers = cloud.servers
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(config)
+	media := &webrtc.MediaEngine{}
+	if err := media.RegisterDefaultCodecs(); err != nil {
+		return err
+	}
+	registry := &interceptor.Registry{}
+	// Keep high-rate frame bursts available for retransmission over longer RTTs.
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(media, registry,
+		webrtc.WithNackResponderOptions(nack.ResponderSize(8192))); err != nil {
+		return err
+	}
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media),
+		webrtc.WithInterceptorRegistry(registry)).NewPeerConnection(config)
 	if err != nil {
 		return err
 	}
@@ -221,16 +244,33 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		return err
 	}
 	done := make(chan error, 1)
-	go func() { done <- helper.Wait(); cancel() }()
+	go func() {
+		err := helper.Wait()
+		if ctx.Err() == nil {
+			log.Printf("input helper exited during session: %v", err)
+		}
+		done <- err
+		cancel()
+	}()
 	access := requestedAccess(ctx)
+	if req.ViewOnly {
+		access = sessionAccess{}
+	}
 	c := controls{pipe: pipe, ctx: ctx, suspended: true, allowHostChanges: access.HostChanges}
 	var controlMu sync.Mutex
 	var feedback *webrtc.DataChannel
+	displays := &sessionDisplays{controls: &c, changed: make(chan struct{}, 1)}
 	go func() {
 		scan := bufio.NewScanner(inputStatus)
 		for scan.Scan() {
 			state := scan.Text()
-			if state == "touch-injected" || state == "touch-error" {
+			if state == "display-invalid" && ctx.Err() == nil {
+				log.Print("active monitor disappeared; rediscovering capture and input target")
+				displays.recoverOutput()
+			}
+			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" ||
+				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" ||
+				state == "ime-korean" || state == "ime-english" || state == "ime-toggled" || state == "ime-error" {
 				controlMu.Lock()
 				if feedback != nil {
 					_ = feedback.SendText(state)
@@ -239,7 +279,6 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 		}
 	}()
-	displays := &sessionDisplays{controls: &c, changed: make(chan struct{}, 1)}
 	defer func() { c.Lock(); c.closed = true; pipe.Close(); c.Unlock(); <-done }()
 	toolCtx, stopTools := context.WithCancel(ctx)
 	var helperMu sync.Mutex
@@ -263,7 +302,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		if label == "session-tools" {
 			helperMu.Lock()
 			if toolCtx.Err() == nil && toolsDone == nil {
-				toolsDone = toolsChannel(toolCtx, dc, displays, access)
+				toolsDone = toolsChannel(toolCtx, dc, displays, access, req.ViewOnly)
 				helperMu.Unlock()
 			} else {
 				helperMu.Unlock()
@@ -283,7 +322,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			return
 		}
 		if label == "quality" {
-			qualityChannel(ctx, dc, updates)
+			qualityChannel(ctx, dc, q, updates)
 			return
 		}
 		if label != "control" && label != "motion" {
@@ -295,7 +334,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		}
 		dc.OnClose(cancel)
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
-			if !m.IsString {
+			if !req.ViewOnly && !m.IsString {
 				c.accept(label, m.Data)
 			}
 		})
@@ -306,7 +345,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 		switch s {
 		case webrtc.PeerConnectionStateConnected:
 			once.Do(func() { close(ready) })
-		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected:
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			cancel()
 		}
 	})
@@ -337,25 +376,20 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err = send(map[string]any{"answer": pc.LocalDescription()}); err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(20 * time.Second):
-		return fmt.Errorf("ICE connection timed out")
-	case <-ready:
-	}
-	return sendVideo(ctx, track, displays, q, updates)
+	return sendVideo(ctx, track, displays, q, updates, ready)
 }
-func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *uint16, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
+func capture(ctx context.Context, track rtpWriter, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	output, revision, err := displays.captureOutput(ctx)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, *ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
+	// The encoder's job owns the complete process tree. Let it handle
+	// cancellation once instead of racing it against Cmd.Cancel.
+	cmd := exec.Command(*ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = log.Writer()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -366,6 +400,7 @@ func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *u
 	job, err := ownEncoder(cmd.Process.Pid)
 	if err != nil {
 		stop()
+		_ = cmd.Process.Kill()
 		cmd.Wait()
 		return err
 	}
@@ -378,7 +413,8 @@ func capture(ctx context.Context, track *webrtc.TrackLocalStaticRTP, sequence *u
 		_ = pipe.Close()
 		close(encoderStopped)
 	}()
-	err = forwardAVC(pipe, track, sequence, started, func() {
+	var sequence uint16
+	err = forwardAVC(pipe, track, &sequence, started, func() {
 		ready <- time.Now()
 		displays.activate(revision, output.handle)
 	})

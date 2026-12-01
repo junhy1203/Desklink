@@ -1,18 +1,27 @@
 package site.junhyuk.desklink;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.InputDevice;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -156,9 +165,9 @@ public final class ViewerActivity extends Activity {
         if (APP_PATH.equals(path)) {
             file = "index.html";
             mime = "text/html";
-        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css)")) {
+        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css|svg)")) {
             file = path.substring(APP_PATH.length());
-            mime = file.endsWith(".css") ? "text/css" : "text/javascript";
+            mime = file.endsWith(".svg") ? "image/svg+xml" : file.endsWith(".css") ? "text/css" : "text/javascript";
         } else {
             return null;
         }
@@ -175,21 +184,78 @@ public final class ViewerActivity extends Activity {
     private void open(Uri origin, boolean home, String message) {
         closeViewer();
         dashboard = home;
-        viewer = new WebView(this);
+        viewer = new WebView(this) {
+            @Override public boolean onCapturedPointerEvent(MotionEvent event) {
+                if (!connected || viewer != this || !hasPointerCapture()) return false;
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_CANCEL) { releasePointerCapture(); return true; }
+                float dx = 0, dy = 0;
+                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+                    boolean pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
+                    int axisX = pad ? MotionEvent.AXIS_RELATIVE_X : MotionEvent.AXIS_X;
+                    int axisY = pad ? MotionEvent.AXIS_RELATIVE_Y : MotionEvent.AXIS_Y;
+                    dx = event.getAxisValue(axisX);
+                    dy = event.getAxisValue(axisY);
+                    for (int i = 0; i < event.getHistorySize(); i++) {
+                        dx += event.getHistoricalAxisValue(axisX, i);
+                        dy += event.getHistoricalAxisValue(axisY, i);
+                    }
+                }
+                int wheel = Math.round(120 * event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[" +
+                    dx + "," + dy + "," + (event.getButtonState() & 7) + "," + wheel + "]}))", null);
+                return true;
+            }
+            @Override public void onPointerCaptureChange(boolean captured) {
+                super.onPointerCaptureChange(captured);
+                if (viewer != this) return;
+                evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse-lock',{detail:" + captured + "}))", null);
+                if (!captured) evaluateJavascript("window.dispatchEvent(new Event('desklink:mouse'))", null);
+            }
+        };
         viewer.setBackgroundColor(DARK);
         viewer.getSettings().setJavaScriptEnabled(true);
         viewer.getSettings().setDomStorageEnabled(true);
         viewer.getSettings().setAllowFileAccess(false);
         viewer.getSettings().setAllowContentAccess(false);
         viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() + " DesklinkAndroid/1.0");
+        viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() +
+            " DesklinkAndroid/1.1 DesklinkClipboard/1");
         viewer.setWebViewClient(new WebViewClient() {
             private boolean notified;
             private boolean committed;
+            private WebMessagePort clipboardPort;
+            private Boolean clipboardAllowed;
+            private AlertDialog clipboardPrompt;
 
             private boolean trusted(WebView view) {
                 String location = view.getUrl();
                 return viewer == view && committed && location != null && allowedPage(origin, home, Uri.parse(location));
+            }
+
+            private void connectClipboard(WebView view, String nonce) {
+                if (!connected || nonce == null || !nonce.matches("[a-f0-9]{32}")) return;
+                if (clipboardPort != null) clipboardPort.close();
+                WebMessagePort[] channel = view.createWebMessageChannel();
+                clipboardPort = channel[0];
+                clipboardPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                    @Override public void onMessage(WebMessagePort port, WebMessage message) {
+                        if (port != clipboardPort || !trusted(view) || !connected) return;
+                        if (!home && clipboardAllowed == null && clipboardPrompt == null && view.hasWindowFocus()) {
+                            clipboardPrompt = new AlertDialog.Builder(ViewerActivity.this)
+                                .setTitle("클립보드 연결")
+                                .setMessage(origin.getEncodedAuthority() + " 연결에서 이 기기의 클립보드 접근을 허용할까요?")
+                                .setPositiveButton("허용", (dialog, which) -> clipboardAllowed = true)
+                                .setNegativeButton("거부", (dialog, which) -> clipboardAllowed = false)
+                                .setOnCancelListener(dialog -> clipboardAllowed = false)
+                                .setOnDismissListener(dialog -> clipboardPrompt = null)
+                                .show();
+                        }
+                        handleClipboard(view, port, message.getData(), home || Boolean.TRUE.equals(clipboardAllowed));
+                    }
+                });
+                Uri target = new Uri.Builder().scheme(origin.getScheme()).encodedAuthority(origin.getEncodedAuthority()).build();
+                view.postWebMessage(new WebMessage("desklink:clipboard:" + nonce, new WebMessagePort[]{channel[1]}), target);
             }
 
             private void blockUnexpectedPage(WebView view, String url) {
@@ -225,9 +291,18 @@ public final class ViewerActivity extends Activity {
                         bars();
                     } else if ("session".equals(action)) {
                         connected = "open".equals(uri.getQueryParameter("value"));
+                        if (!connected) clipboardAllowed = null;
+                        if (!connected && view.hasPointerCapture()) view.releasePointerCapture();
                         if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         bars();
+                    } else if ("mouse".equals(action)) {
+                        if (connected && "lock".equals(uri.getQueryParameter("value")) && view.hasWindowFocus()) {
+                            view.requestFocus();
+                            view.requestPointerCapture();
+                        } else if (view.hasPointerCapture()) view.releasePointerCapture();
+                    } else if ("clipboard".equals(action)) {
+                        connectClipboard(view, uri.getQueryParameter("nonce"));
                     } else if (home && "direct".equals(action)) {
                         view.post(() -> direct(uri.getQueryParameter("address")));
                     }
@@ -251,6 +326,12 @@ public final class ViewerActivity extends Activity {
             }
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                clipboardAllowed = null;
+                if (clipboardPrompt != null) clipboardPrompt.dismiss();
+                if (clipboardPort != null) {
+                    clipboardPort.close();
+                    clipboardPort = null;
+                }
                 blockUnexpectedPage(view, url);
             }
 
@@ -300,6 +381,49 @@ public final class ViewerActivity extends Activity {
         viewer.loadUrl(origin.toString());
     }
 
+    private void handleClipboard(WebView view, WebMessagePort port, String data, boolean allowed) {
+        if (data == null || data.length() > 50000) return;
+        JSONObject response = new JSONObject();
+        try {
+            JSONObject request = new JSONObject(data);
+            response.put("id", request.getInt("id"));
+            if (!allowed) throw new IllegalStateException("이 직접 연결의 클립보드 접근을 허용해 주세요.");
+            if (!view.hasWindowFocus()) throw new IllegalStateException();
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            Object value = JSONObject.NULL;
+            switch (request.getString("action")) {
+                case "revision":
+                    ClipDescription description = clipboard.getPrimaryClipDescription();
+                    value = description == null ? "-" : Long.toString(description.getTimestamp());
+                    break;
+                case "read":
+                    ClipData clip = clipboard.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence text = clip.getItemAt(0).getText();
+                        if (text != null) {
+                            if (text.length() > 16384) throw new IllegalStateException("클립보드 텍스트가 너무 깁니다.");
+                            value = text.toString();
+                        }
+                    }
+                    break;
+                case "write":
+                    String text = request.getString("text");
+                    if (text.length() > 8192) throw new IllegalArgumentException();
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Desklink", text));
+                    break;
+                default: throw new IllegalArgumentException();
+            }
+            response.put("ok", true);
+            response.put("value", value);
+        } catch (Exception error) {
+            try {
+                response.put("ok", false);
+                if (error instanceof IllegalStateException) response.put("message", error.getMessage());
+            } catch (org.json.JSONException ignored) { return; }
+        }
+        port.postMessage(new WebMessage(response.toString()));
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         Uri uri = intent.getData();
@@ -338,7 +462,21 @@ public final class ViewerActivity extends Activity {
         bars();
     }
 
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && viewer != null && viewer.hasPointerCapture()) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) viewer.releasePointerCapture();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override protected void onPause() {
+        if (viewer != null && viewer.hasPointerCapture()) viewer.releasePointerCapture();
+        super.onPause();
+    }
+
     @Override public void onBackPressed() {
+        if (viewer != null && viewer.hasPointerCapture()) { viewer.releasePointerCapture(); return; }
         if (viewer == null) { super.onBackPressed(); return; }
         viewer.evaluateJavascript("window.dispatchEvent(new Event('desklink:back',{cancelable:true}))", handled -> {
             if ("false".equals(handled)) return;

@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Session, type Metrics } from "./session";
+import { Session, type ConnectionChoice, type Metrics } from "./session";
 import { scans } from "./keys";
 import "./style.css";
-import { defaults, onlineApp, type Options } from "./cloud";
+import { defaults, iPadApp, onlineApp, type Options } from "./cloud";
 import { QualityPanel } from "./panels";
 import { InputPanel, inputDefaults, type InputOptions } from "./input-settings";
 import "./workspace.css";
@@ -18,11 +18,12 @@ import { Dashboard } from "./dashboard";
 import { FloatingControl } from "./floating-control";
 import { Icon } from "./design";
 import { Manager } from "./host-dashboard";
+import { useClipboardSync } from "./clipboard";
 
 function App() {
   const [toolPage, setToolPage] = useState<"control" | "display" | "host" | "network">("control");
   const closeMenu = useRef<HTMLButtonElement>(null);
-  const [input, setInput] = useState<InputOptions>(() => {
+  const [savedInput, setInput] = useState<InputOptions>(() => {
     try {
       return {
         ...inputDefaults,
@@ -32,10 +33,15 @@ function App() {
       return inputDefaults;
     }
   });
+  const [viewOnly, setViewOnly] = useState(false);
+  const input = viewOnly ? { ...savedInput, mode: "view" as const } : savedInput;
   const [peer, setPeer] = useState(""),
     [drawer, setDrawer] = useState(false),
     [visualState, setVisualState] = useState("영상 대기");
   const [touchStatus,setTouchStatus]=useState("호스트 터치 지원 확인 중");
+  const [imeNotice, setIMENotice] = useState("");
+  const imeTimer = useRef(0);
+  const lastIMEKey = useRef<{ source: string; time: number } | undefined>(undefined);
   const pad = useRef({
     points: new Map<number, { x: number; y: number }>(),
     started: 0, distance: 0, pinch: 0, wheel: 0, lastTap: 0, multi: false, dragging: false,
@@ -52,14 +58,17 @@ function App() {
     [typing, setTyping] = useState(false);
   const [lockEnd, setLockEnd] = useState(false);
   const [privacy, setPrivacy] = useState(false),
-    [hostMute, setHostMute] = useState(false),
-    [syncClip, setSyncClip] = useState(false);
+    [hostMute, setHostMute] = useState(false);
   const [mouseKeys, setMouseKeys] = useState(false);
   const [xbox, setXbox] = useState(false);
   const [access, setAccess] = useState<{ clipboard: boolean; hostChanges: boolean }>();
   const contacts = useRef(
-    new Map<number, { slot: number; x: number; y: number }>(),
+    new Map<number, { slot: number; x: number; y: number; pen: boolean }>(),
   );
+  const mouseButtons = useRef(0);
+  const nativeMouse = iPadApp || navigator.userAgent.includes("DesklinkAndroid/1.1");
+  const mouseCapture = useRef<{ active: boolean; timer: number } | null>(null);
+  const [mouseNotice, setMouseNotice] = useState("");
   const pressedKeys = useRef(new Set<string>());
   const lastFrame = useRef(0),
     lastInteraction = useRef(0),
@@ -74,14 +83,26 @@ function App() {
       return defaults;
     }
   });
+  const directTouch = input.mode === "direct";
+  const captureOptions = directTouch ? { ...options, hideCursor: true } : options;
   const [code, setCode] = useState(""),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("연결 대기"),
     [metrics, setMetrics] = useState<Metrics>({});
+  const [conflict, setConflict] = useState<{ canView: boolean }>();
+  const chooseConnection = useRef<(choice: ConnectionChoice) => void>(null);
+  function resolveConflict(choice: ConnectionChoice) {
+    chooseConnection.current?.(choice);
+    chooseConnection.current = null;
+    setConflict(undefined);
+  }
   const video = useRef<HTMLVideoElement>(null),
     stage = useRef<HTMLElement>(null),
     session = useRef<Session | null>(null);
+  const clipboardAvailable = busy && message === "연결됨" && input.mode !== "view" && access?.clipboard !== false;
+  const clipboard = useClipboardSync(session.current, clipboardAvailable);
   const release = () => {
+    mouseButtons.current = 0;
     pad.current.points.clear();
     pad.current.dragging = false;
     pad.current.lastTap = 0;
@@ -89,62 +110,22 @@ function App() {
     pressedKeys.current.clear();
     session.current?.send(5);
   };
-  function changeInput(value: InputOptions) {
+  function stopMouseCapture() {
+    const request = mouseCapture.current;
+    mouseCapture.current = null;
+    clearTimeout(request?.timer);
+    if (nativeMouse && request) location.assign("desklink-app://mouse?value=unlock");
+    if (document.pointerLockElement && document.pointerLockElement === video.current)
+      document.exitPointerLock();
+    setMouseNotice("");
     release();
-    if(value.mode==="direct" && document.pointerLockElement)document.exitPointerLock();
-    if (value.mode === "view") {
-      setSyncClip(false);
-      if (document.pointerLockElement) document.exitPointerLock();
-    }
+  }
+  function changeInput(value: InputOptions) {
+    if (viewOnly) return;
+    stopMouseCapture();
     setInput(value);
     localStorage.setItem("desklink.input", JSON.stringify(value));
   }
-  useEffect(() => {
-    const s = session.current;
-    if (!busy || !syncClip || !s) return;
-    let stopped = false,
-      timer = 0,
-      previous: { local: string; revision: string } | undefined;
-    const poll = async () => {
-      if (stopped) return;
-      try {
-        if (document.hasFocus() && !document.hidden) {
-          const local = await navigator.clipboard.readText();
-          const revision = await s.tool("clipboard-version");
-          if (stopped) return;
-          if (
-            previous &&
-            local &&
-            local !== previous.local &&
-            local.length <= 8192
-          ) {
-            await s.tool("paste", false, local);
-            previous = { local, revision };
-          } else if (previous && revision !== previous.revision) {
-            const remote = await s.tool("copy");
-            if (stopped) return;
-            if (remote && remote !== local)
-              await navigator.clipboard.writeText(remote);
-            previous = { local: remote || local, revision };
-          } else previous = { local, revision };
-        }
-      } catch {
-        if (!stopped) {
-          setSyncClip(false);
-          setNotice(
-            "텍스트 클립보드 동기화를 중지했습니다. 브라우저 권한과 호스트 클립보드를 확인하세요.",
-          );
-        }
-        return;
-      }
-      if (!stopped) timer = window.setTimeout(poll, 1800);
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [busy, syncClip]);
   function dismissMenu() {
     setDrawer(false);
     video.current?.focus();
@@ -171,7 +152,7 @@ function App() {
   }, [drawer]);
   useEffect(() => {
     const showing = busy && firstVideo;
-    if (nativeSession.current !== showing && navigator.userAgent.includes("DesklinkAndroid/")) {
+    if (nativeSession.current !== showing && (iPadApp || navigator.userAgent.includes("DesklinkAndroid/"))) {
       nativeSession.current = showing;
       location.assign("desklink-app://session?value=" + (showing ? "open" : "closed"));
     }
@@ -206,7 +187,7 @@ function App() {
       previous = -1;
     const hold = window.setInterval(() => {
       const first = contacts.current.values().next().value;
-      if (first) session.current?.send(8, first.x, first.y, first.slot * 4 + 1);
+      if (first && !first.pen) session.current?.send(8, first.x, first.y, first.slot * 4 + 1);
     }, 50);
     const frame = () => {
       seen = true;
@@ -235,7 +216,7 @@ function App() {
         gap > 2500 &&
         now - lastRecovery.current > 15000
       ) {
-        if (session.current?.configure(optionsRef.current, true)) {
+        if (session.current?.recoverVideo()) {
           lastRecovery.current = now;
           lastInteraction.current = 0;
         }
@@ -247,17 +228,16 @@ function App() {
       if (id) v.cancelVideoFrameCallback(id);
     };
   }, [busy]);
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
   useEffect(() => {
     const hide = () => {
-      if (document.hidden) release();
+      if (document.hidden) stopMouseCapture();
     };
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", stopMouseCapture);
     document.addEventListener("visibilitychange", hide);
     return () => {
-      window.removeEventListener("blur", release);
+      window.removeEventListener("blur", stopMouseCapture);
       document.removeEventListener("visibilitychange", hide);
+      stopMouseCapture();
       session.current?.close("연결 종료");
     };
   }, []);
@@ -265,7 +245,7 @@ function App() {
     let timer = 0;
     const tune = () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => session.current?.configure(options), 450);
+      timer = window.setTimeout(() => session.current?.configure(captureOptions), 450);
     };
     localStorage.setItem("desklink.quality", JSON.stringify(options));
     tune();
@@ -274,12 +254,13 @@ function App() {
       clearTimeout(timer);
       window.removeEventListener("resize", tune);
     };
-  }, [options, rotated]);
+  }, [options, rotated, directTouch]);
   async function connect(target: string, name = "Windows 호스트") {
     if (!video.current || session.current) return;
     setMessage("연결 준비 중");
     setMetrics({});
     setBusy(true);
+    setViewOnly(false);
     setToolPage("control");
     setDrawer(false);
     setAudible(false);
@@ -295,11 +276,12 @@ function App() {
     setLockEnd(false);
     setPrivacy(false);
     setHostMute(false);
-    setSyncClip(false);
     setMouseKeys(false);
     setXbox(false);
     setPeer(name);
     setTouchStatus("호스트 터치 지원 확인 중");
+    clearTimeout(imeTimer.current);
+    setIMENotice("");
     setVisualState("첫 화면 대기");
     lastFrame.current = performance.now();
     lastInteraction.current = 0;
@@ -308,13 +290,13 @@ function App() {
     try {
       candidate = new Session(
         video.current,
-        setMessage,
+        (status) => {
+          if (status !== "연결됨" && mouseCapture.current) stopMouseCapture();
+          setMessage(status);
+        },
         (m) => {
-          contacts.current.clear();
-          pad.current.points.clear();
-          pad.current.lastTap = 0;
-          pad.current.dragging = false;
-          pressedKeys.current.clear();
+          resolveConflict("cancel");
+          stopMouseCapture();
           session.current = null;
           setDrawer(false);
           setBusy(false);
@@ -332,10 +314,17 @@ function App() {
         },
         setTouchStatus,
         setPeer,
+        showIME,
       );
       session.current = candidate;
       setCode("");
-      await candidate.start(target, options);
+      await candidate.start(target, captureOptions, ({ canView }) => new Promise(resolve => {
+        chooseConnection.current = resolve;
+        setConflict({ canView });
+      }), () => {
+        stopMouseCapture();
+        setViewOnly(true);
+      });
     } catch (err) {
       if (session.current !== candidate) return;
       const m = err instanceof Error ? err.message : "연결 실패";
@@ -367,18 +356,22 @@ function App() {
     action: "move" | "down" | "up",
   ) {
     if (drawer || input.mode === "view") return;
-    if (
-      input.mode !== "direct" && document.pointerLockElement === e.currentTarget &&
-      e.pointerType === "mouse"
-    ) {
-      if (action === "move") session.current?.send(6, e.movementX, e.movementY);
-      else if (e.button >= 0 && e.button <= 2)
-        session.current?.send(
-          7,
-          0,
-          0,
-          e.button * 2 + Number(action === "down"),
-        );
+    if (e.pointerType === "mouse" && (mouseCapture.current?.active || document.pointerLockElement === e.currentTarget))
+      return;
+    if (input.mode === "pad" && e.pointerType === "mouse") {
+      e.preventDefault();
+      const v = e.currentTarget;
+      if (action === "down") {
+        lastInteraction.current = performance.now();
+        v.focus();
+        v.setPointerCapture(e.pointerId);
+        if (nativeMouse || "requestPointerLock" in v) lockMouse(v);
+      }
+      if (action === "move" && (e.movementX || e.movementY)) {
+        session.current?.send(6, rotated ? e.movementY : e.movementX, rotated ? -e.movementX : e.movementY);
+      }
+      // A chorded second button is delivered as pointermove.
+      updateMouseButtons(e.buttons);
       return;
     }
     if (action === "down") lastInteraction.current = performance.now();
@@ -459,7 +452,7 @@ function App() {
         const used = new Set(Array.from(active.values(), (v) => v.slot));
         let slot = 0;
         while (used.has(slot)) slot++;
-        finger = { slot, x: xy[0], y: xy[1] };
+        finger = { slot, x: xy[0], y: xy[1], pen: e.pointerType === "pen" };
         active.set(e.pointerId, finger);
         e.currentTarget.focus();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -467,9 +460,9 @@ function App() {
       if (!finger) return;
       [finger.x, finger.y] = xy;
       session.current?.send(
-        8,
+        finger.pen ? 13 : 8,
         ...xy,
-        finger.slot * 4 + (action === "down" ? 0 : action === "move" ? 1 : 2),
+        (finger.pen ? Math.round(e.pressure * 63) : finger.slot) * 4 + (action === "down" ? 0 : action === "move" ? 1 : 2),
       );
       if (action === "up") active.delete(e.pointerId);
       return;
@@ -491,9 +484,174 @@ function App() {
       (e.button << 1) + Number(action === "down"),
     );
   }
+  function updateMouseButtons(buttons: number) {
+    const changed = buttons ^ mouseButtons.current;
+    for (const [button, bit] of [[0, 1], [1, 4], [2, 2]]) {
+      if (changed & bit) session.current?.send(7, 0, 0, button * 2 + Number(!!(buttons & bit)));
+    }
+    mouseButtons.current = buttons;
+  }
+  function showIME(status: string) {
+    clearTimeout(imeTimer.current);
+    setIMENotice(status);
+    imeTimer.current = window.setTimeout(() => setIMENotice(""), 1800);
+  }
+  function toggleIME(source: string) {
+    if (drawer || input.mode === "view" || !input.keyboard || !session.current || message !== "연결됨") return;
+    const now = performance.now(), last = lastIMEKey.current;
+    if (last && last.source !== source && now - last.time < 120) return;
+    lastIMEKey.current = { source, time: now };
+    lastInteraction.current = now;
+    session.current.send(14);
+    showIME("한/영 전환");
+  }
+  const nativeIME = useEffectEvent(() => toggleIME("native"));
+  useEffect(() => {
+    const handle = () => nativeIME();
+    if (iPadApp) window.addEventListener("desklink:hangul", handle);
+    return () => {
+      window.removeEventListener("desklink:hangul", handle);
+      clearTimeout(imeTimer.current);
+    };
+  }, []);
+  function lockMouse(v: HTMLVideoElement) {
+    if (mouseCapture.current || input.mode === "view" || message !== "연결됨" || !firstVideo) return;
+    if (!nativeMouse && !v.requestPointerLock) {
+      setMouseNotice("이 브라우저는 마우스 고정을 지원하지 않습니다. 모바일에서는 Desklink 앱을 사용하세요.");
+      return;
+    }
+    const failed = () => {
+      if (mouseCapture.current !== request) return;
+      stopMouseCapture();
+      setMouseNotice(iPadApp ? "마우스를 연결하고 앱을 전체 화면으로 열어 주세요." :
+        nativeMouse ? "마우스를 연결하고 앱 화면을 선택한 뒤 다시 시도하세요." :
+        "브라우저에서 마우스 고정을 허용해 주세요.");
+    };
+    const request = { active: false, timer: window.setTimeout(failed, 2500) };
+    mouseCapture.current = request;
+    if (nativeMouse) {
+      location.assign("desklink-app://mouse?value=lock");
+      return;
+    }
+    // The request must begin in the click handler to use the browser's user activation.
+    void (async () => {
+      try {
+        await v.requestPointerLock({ unadjustedMovement: true });
+      } catch (error) {
+        if (mouseCapture.current !== request) return;
+        if (error instanceof DOMException && error.name === "NotSupportedError") {
+          try { await v.requestPointerLock(); return; } catch { /* Report the failed lock. */ }
+        }
+        failed();
+      }
+    })();
+  }
+  function confirmMouseCapture() {
+    const request = mouseCapture.current;
+    if (!request || request.active) return;
+    clearTimeout(request.timer);
+    request.active = true;
+    setMouseNotice(nativeMouse && !iPadApp ? "마우스 고정됨 · Esc 또는 뒤로 해제" : "마우스 고정됨 · Esc 해제");
+  }
+  const lockIPadCursor = useEffectEvent(() => {
+    if (!video.current || document.hidden || drawer || input.mode !== "pad") return;
+    video.current.focus({ preventScroll: true });
+    lockMouse(video.current);
+  });
+  useEffect(() => {
+    if (!iPadApp || !busy || !firstVideo || drawer || input.mode !== "pad" || message !== "연결됨") return;
+    const lock = () => lockIPadCursor();
+    const timer = window.setTimeout(lock, 0);
+    window.addEventListener("focus", lock);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", lock);
+    };
+  }, [busy, drawer, firstVideo, input.mode, message]);
+  function moveGameMouse(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    lastInteraction.current = performance.now();
+    session.current?.moveGameMouse(rotated ? dy : dx, rotated ? -dx : dy);
+  }
+  const browserLockChanged = useEffectEvent(() => {
+    if (!document.pointerLockElement || document.pointerLockElement !== video.current) {
+      if (mouseCapture.current?.active) stopMouseCapture();
+    } else if (mouseCapture.current) confirmMouseCapture();
+    else document.exitPointerLock();
+  });
+  const browserMouse = useEffectEvent((event: MouseEvent) => {
+    const v = video.current;
+    if (!mouseCapture.current?.active || document.pointerLockElement !== v || event.target !== v) return;
+    if (event.type === "mousemove") {
+      moveGameMouse(event.movementX, event.movementY);
+    } else {
+      event.preventDefault();
+      lastInteraction.current = performance.now();
+    }
+    updateMouseButtons(event.buttons);
+  });
+  const nativeLockChanged = useEffectEvent((event: Event) => {
+    if ((event as CustomEvent<boolean>).detail === true) {
+      if (mouseCapture.current) confirmMouseCapture();
+      else location.assign("desklink-app://mouse?value=unlock");
+    } else if (mouseCapture.current?.active) stopMouseCapture();
+  });
+  const nativeMouseInput = useEffectEvent((event: Event) => {
+    if (!mouseCapture.current) return;
+    const data = (event as CustomEvent<number[]>).detail;
+    if (!data) { stopMouseCapture(); return; }
+    confirmMouseCapture(); // Older Android builds signal capture with their first report.
+    const [dx, dy, buttons, wheel] = data;
+    moveGameMouse(dx, dy);
+    updateMouseButtons(buttons);
+    if (wheel) session.current?.send(4, 0, input.reverse ? -wheel : wheel);
+  });
+  useEffect(() => {
+    if (nativeMouse) {
+      const lockChanged = (event: Event) => nativeLockChanged(event);
+      const handle = (event: Event) => nativeMouseInput(event);
+      window.addEventListener("desklink:mouse-lock", lockChanged);
+      window.addEventListener("desklink:mouse", handle);
+      return () => {
+        window.removeEventListener("desklink:mouse-lock", lockChanged);
+        window.removeEventListener("desklink:mouse", handle);
+      };
+    }
+    const lockChanged = () => browserLockChanged();
+    const handle = (event: MouseEvent) => browserMouse(event);
+    document.addEventListener("pointerlockchange", lockChanged);
+    document.addEventListener("mousemove", handle);
+    document.addEventListener("mousedown", handle);
+    document.addEventListener("mouseup", handle);
+    return () => {
+      document.removeEventListener("pointerlockchange", lockChanged);
+      document.removeEventListener("mousemove", handle);
+      document.removeEventListener("mousedown", handle);
+      document.removeEventListener("mouseup", handle);
+    };
+  }, [nativeMouse]);
+  useEffect(() => {
+    if (!mouseNotice) return;
+    const timer = window.setTimeout(() => setMouseNotice(""), 4000);
+    return () => clearTimeout(timer);
+  }, [mouseNotice]);
   function keyboard(e: React.KeyboardEvent, down: boolean) {
+    if (mouseCapture.current && e.code === "Escape") {
+      e.preventDefault();
+      if (down) stopMouseCapture();
+      return;
+    }
     if (drawer || input.mode === "view" || !input.keyboard) return;
+    const iPad = iPadApp || navigator.platform === "iPad" ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if ((iPad && (e.code === "CapsLock" || e.key === "CapsLock")) ||
+      e.code === "Lang1" || e.key === "HangulMode") {
+      e.preventDefault();
+      if (down && !e.repeat) toggleIME("web");
+      return;
+    }
     if (
+      !mouseCapture.current?.active &&
       input.layout === "local" &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -522,7 +680,7 @@ function App() {
   return (
     <>
       <Dashboard connect={connect} hidden={busy} status={message}
-        preferences={<><QualityPanel value={options} onChange={setOptions} /><InputPanel value={input} change={changeInput} /></>}
+        preferences={<><QualityPanel value={options} onChange={setOptions} forceHideCursor={directTouch} /><InputPanel value={input} change={changeInput} /></>}
         direct={<article>
           <span className="deskDeviceIcon online"><Icon name="computer" size={24} /></span>
           <div><h2>호스트 직접 연결</h2><p>Windows 데스크톱</p></div>
@@ -535,7 +693,7 @@ function App() {
         </article>} />
         <section
           ref={stage}
-          className={"stage" + (rotated ? " rotated" : "")}
+          className={"stage" + (rotated ? " rotated" : "") + (directTouch ? " directTouch" : "")}
           hidden={!busy}
           onKeyDown={(e) => {
             if (drawer && e.key === "Escape") {
@@ -560,6 +718,7 @@ function App() {
             onPlaying={() => setFirstVideo(true)}
             tabIndex={drawer ? -1 : 0}
             aria-label="원격 데스크톱"
+            draggable={false}
             onContextMenu={(e) => e.preventDefault()}
             onPointerMove={(e) => pointer(e, "move")}
             onPointerDown={(e) => pointer(e, "down")}
@@ -568,11 +727,11 @@ function App() {
             onLostPointerCapture={(e) => {
               if (contacts.current.has(e.pointerId) || pad.current.points.has(e.pointerId)) release();
             }}
-            onBlur={release}
+            onBlur={stopMouseCapture}
             onKeyDown={(e) => keyboard(e, true)}
             onKeyUp={(e) => keyboard(e, false)}
             onWheel={(e) => {
-              if (!drawer && input.mode !== "view") {
+              if (!drawer && input.mode !== "view" && !(nativeMouse && mouseCapture.current?.active)) {
                 lastInteraction.current = performance.now();
                 session.current?.send(
                   4,
@@ -582,6 +741,8 @@ function App() {
               }
             }}
           />
+          {mouseNotice && <div className="gameMouseNotice" role="status">{mouseNotice}</div>}
+          {imeNotice && <div className="imeNotice" role="status">{imeNotice}</div>}
           {drawer && (
             <div
               className="menuBackdrop"
@@ -591,7 +752,16 @@ function App() {
               onContextMenu={event => event.preventDefault()}
             />
           )}
-          {(message !== "연결됨" || !firstVideo) && !drawer && busy && (
+          {conflict && busy && (
+            <div className="connectStatus" role="dialog" aria-label="기존 연결">
+              <b>{peer}</b>
+              <span>다른 기기가 이 PC에 연결 중입니다.</span>
+              {conflict.canView && <button onClick={() => resolveConflict("view")}>함께 보기</button>}
+              <button onClick={() => resolveConflict("replace")}>기존 연결 종료 후 연결</button>
+              <button onClick={() => resolveConflict("cancel")}>취소</button>
+            </div>
+          )}
+          {!conflict && (message !== "연결됨" || !firstVideo) && !drawer && busy && (
             <div className="connectStatus">
               <b>{peer}</b>
               <span>{message === "연결됨" ? "영상 수신 대기" : message}</span>
@@ -602,8 +772,7 @@ function App() {
             toggle={() => {
               if (drawer) dismissMenu();
               else {
-                if (document.pointerLockElement) document.exitPointerLock();
-                release();
+                stopMouseCapture();
                 setDrawer(true);
               }
             }} />}
@@ -625,7 +794,7 @@ function App() {
             <div className="drawerTitle">
               <div>
                 <h2>{peer}</h2>
-                <span className="streamState">{message === "연결됨" ? "연결됨" : message}</span>
+                <span className="streamState">{message === "연결됨" && viewOnly ? "보기 전용" : message}</span>
               </div>
               <button className="deskIcon" ref={closeMenu} aria-label="닫기" onClick={dismissMenu}><Icon name="close" size={18} /></button>
             </div>
@@ -799,23 +968,13 @@ function App() {
                   가상 마우스
                 </button>
                 <button
-                  disabled={
-                    input.mode === "view" || !video.current?.requestPointerLock
-                  }
-                  onClick={async () => {
-                    if(input.mode==="direct")changeInput({...input,mode:"pad"});
+                  disabled={message !== "연결됨" || input.mode === "view"}
+                  onClick={() => {
                     dismissMenu();
-                    try {
-                      await video.current?.requestPointerLock();
-                    } catch {
-                      setDrawer(true);
-                      setNotice(
-                        "브라우저가 마우스 고정을 허용하지 않았습니다.",
-                      );
-                    }
+                    if (video.current) lockMouse(video.current);
                   }}
                 >
-                  게임 마우스 고정 · Esc 해제
+                  게임 마우스 고정
                 </button>
               </div>
             </details>
@@ -911,7 +1070,7 @@ function App() {
                 </label>
               </div>
               {busy && session.current && <DisplayPanel session={session.current} viewOnly={input.mode==="view"} allowHostChanges={access?.hostChanges !== false} />}
-              <QualityPanel value={options} onChange={setOptions} />
+              <QualityPanel value={options} onChange={setOptions} forceHideCursor={directTouch} />
             </section>
             <section hidden={toolPage !== "host"}>
             <details className="settings" open>
@@ -945,17 +1104,26 @@ function App() {
               <label className="lockToggle">
                 <input
                   type="checkbox"
-                  disabled={
-                    input.mode === "view" ||
-                    message !== "연결됨" ||
-                    access?.clipboard === false ||
-                    !navigator.clipboard
-                  }
-                  checked={syncClip}
-                  onChange={(e) => setSyncClip(e.target.checked)}
+                  disabled={!clipboardAvailable}
+                  checked={clipboard.enabled}
+                  onChange={(e) => clipboard.toggle(e.target.checked)}
                 />
                 텍스트 클립보드 동기화
               </label>
+              {clipboardAvailable && <details className="settings">
+                <summary>클립보드 직접 전송</summary>
+                <textarea
+                  aria-label="클립보드 텍스트"
+                  placeholder="Windows로 보낼 텍스트를 붙여넣으세요."
+                  value={clipboard.text}
+                  onChange={(e) => clipboard.setText(e.target.value)}
+                />
+                <div className="shortcutRow">
+                  <button disabled={clipboard.working} onClick={() => void clipboard.transfer(true)}>Windows에서 가져오기</button>
+                  <button disabled={clipboard.working || !clipboard.text} onClick={() => void clipboard.transfer(false)}>Windows로 보내기</button>
+                </div>
+              </details>}
+              {clipboard.status && <small role="status">{clipboard.status}</small>}
               <label className="lockToggle">
                 <input
                   type="checkbox"
@@ -1003,6 +1171,9 @@ function App() {
                 <span>RTT {value(metrics.rtt)} ms</span>
               </div>
               <p>
+                수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
+              </p>
+              <p>
                 최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
               </p>
               <p>
@@ -1017,7 +1188,7 @@ function App() {
             <button
               disabled={message !== "연결됨"}
               onClick={() => {
-                if (session.current?.configure(options, true)) {
+                if (session.current?.configure(captureOptions, true)) {
                   lastRecovery.current = performance.now();
                   setVisualState("영상 다시 요청 중");
                 }

@@ -27,6 +27,12 @@ enum DesklinkPolicy {
     static let homeOrigin = DesklinkOrigin(URLComponents(url: home, resolvingAgainstBaseURL: false)!)!
     static let portalOrigin = DesklinkOrigin(URLComponents(url: portal, resolvingAgainstBaseURL: false)!)!
 
+    static func webLoginReturn(code: String) -> URL? {
+        guard token(code), var result = URLComponents(url: home, resolvingAgainstBaseURL: false) else { return nil }
+        result.queryItems = [URLQueryItem(name: "code", value: code)]
+        return result.url
+    }
+
     static func directAddress(_ input: String) -> URL? {
         let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: address),
