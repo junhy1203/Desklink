@@ -1,0 +1,55 @@
+name: Publish verified Desklink v1.0.6 installers
+
+on:
+  push:
+    branches: [codex/release-assets-v1.0.6]
+    paths: [.github/workflows/publish-verified-v1.0.6.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v1.0.6
+      TARGET_COMMIT: b8c268409471e1b21e05d22705f177c69c2ff0a8
+    steps:
+      - name: Retrieve verified installation files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir desklink-release
+          cd desklink-release
+          curl -fSL --retry 3 --max-time 90 \
+            https://desk.junhyuk.site/Desklink-Windows.msi -o Desklink-Windows.msi
+          curl -fSL --retry 3 --max-time 90 \
+            https://desk.junhyuk.site/desklink-downloads/Desklink.apk -o Desklink-Android.apk
+          gh run download 46618595532 --repo "$GITHUB_REPOSITORY" --name desklink-ipad-unsigned
+          mv Desklink-iPadOS-unsigned.ipa Desklink-iOS-unsigned.ipa
+          printf '%s\n' \
+            '30a890e6a3550f8008331304f100e03af0614e5a105f38f63867b80c2b49de5a  Desklink-Windows.msi' \
+            'e35edc01f405f9b868bf4d19e8edfae4cb87c7eaaab559005231d251849a68a7  Desklink-Android.apk' \
+            'bbb3309693c8a5de9af9ef0521fb2a2b770024d2ffcab54db6b28839bd246d92  Desklink-iOS-unsigned.ipa' \
+            > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/desklink-release"
+          cat > release-notes.md <<'EOF'
+          - Windows 호스트 1.0.6 MSI
+          - Android 1.0.5 APK
+          - iPhone 및 iPad 1.0.5 IPA. 기기 설치 전에 서명이 필요합니다.
+          - 설치 파일의 해시는 `SHA256SUMS.txt`에 있습니다.
+          EOF
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$TARGET_COMMIT" \
+            --title 'Desklink 1.0.6' --notes-file release-notes.md --latest \
+            Desklink-Windows.msi Desklink-Android.apk Desklink-iOS-unsigned.ipa SHA256SUMS.txt
+
