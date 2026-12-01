@@ -4,7 +4,7 @@ param(
     [string]$Certificate,
     [string]$PrivateKey,
     [string]$FFmpeg = $env:DESK_FFMPEG,
-    [ValidateSet('auto','native','ffmpeg')][string]$CaptureBackend = 'auto',
+    [ValidateSet('auto','native','ffmpeg')][string]$CaptureBackend = 'ffmpeg',
     [ValidateRange(1,120)][int]$Fps = 60,
     [ValidateRange(1,500)][int]$Mbps = 12,
     [ValidateRange(0,65535)][int]$UsbMediaPort = 0,

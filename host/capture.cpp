@@ -407,6 +407,27 @@ bool pollInput(HANDLE input, bool& pending) {
     return true;
 }
 
+class FrameTimer {
+    // Available on Windows 10 1803 or later.
+    static constexpr DWORD highResolution = 0x00000002;
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, highResolution, TIMER_MODIFY_STATE | SYNCHRONIZE);
+
+public:
+    ~FrameTimer() { if (timer) CloseHandle(timer); }
+
+    void waitUntil(Clock::time_point deadline) const {
+        const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - Clock::now());
+        if (remaining.count() <= 0) return;
+        LARGE_INTEGER due{};
+        due.QuadPart = -std::max<int64_t>(1, remaining.count() / 100);
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(timer, INFINITE);
+        } else {
+            std::this_thread::sleep_until(deadline);
+        }
+    }
+};
+
 int run(char** args) {
     const auto monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(std::stoull(args[1])));
     const wgc::Size expected{std::stoi(args[2]), std::stoi(args[3])};
@@ -438,6 +459,7 @@ int run(char** args) {
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!Encoder::write(output, "DLV1", 4)) return 0;
     const auto interval = std::chrono::nanoseconds(1000000000 / fps);
+    const FrameTimer frameTimer;
     const auto startupDeadline = Clock::now() + std::chrono::seconds(3);
     const auto origin = performanceTime();
     uint64_t lastPTS = 0;
@@ -474,7 +496,7 @@ int run(char** args) {
             throw std::runtime_error("monitor capture produced no initial frame");
         }
         next = std::max(next + interval, Clock::now());
-        std::this_thread::sleep_until(next);
+        frameTimer.waitUntil(next);
     }
     return 0;
 }

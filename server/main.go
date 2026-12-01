@@ -28,7 +28,7 @@ import (
 )
 
 var ffmpeg = flag.String("ffmpeg", "", "FFmpeg with gfxcapture dup_frames and h264_nvenc (defaults to the pinned build)")
-var captureMode = flag.String("capture-backend", "auto", "video capture backend: auto, native, or ffmpeg")
+var captureMode = flag.String("capture-backend", "ffmpeg", "video capture backend: ffmpeg, auto, or native")
 var input = flag.String("input", "build/desk-input.exe", "Windows input helper")
 var web = flag.String("web", "clients/web/dist", "built web assets")
 var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
@@ -212,13 +212,7 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 func main() {
 	flag.Parse()
 	switch *captureMode {
-	case "auto":
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "ffmpeg" && f.Value.String() != "" {
-				*captureMode = "ffmpeg"
-			}
-		})
-	case "native", "ffmpeg":
+	case "ffmpeg", "auto", "native":
 	default:
 		log.Fatal("-capture-backend must be auto, native, or ffmpeg")
 	}

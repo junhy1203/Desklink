@@ -104,7 +104,7 @@ Remove-Item Env:DESK_RECOVERY
 
 ## 구현 경로와 범위
 
-Windows 호스트는 `desk-capture.exe`가 있으면 Windows Graphics Capture에서 가장 최근 프레임을 가져와 D3D11에서 변환하고 NVENC로 인코딩한다. 브라우저가 키프레임을 요청하면 실행 중인 인코더에서 IDR을 생성한다. 네이티브 경로를 시작할 수 없거나 실행 중 문제가 생기면 기존 FFmpeg 경로로 복구한다. `-capture-backend ffmpeg`로 기존 방식을 선택할 수 있다. Go 호스트는 두 경로의 H.264 프레임을 RTP 패킷으로 나누어 Pion WebRTC로 전송한다. 브라우저는 영상의 비율과 회전을 반영해 입력 좌표를 변환한다. Windows 호스트는 마우스·키보드에 SendInput, 직접 멀티터치에 InjectTouchInput, 오디오에 WASAPI 루프백을 사용한다. 세션이 끝나면 키, 버튼, 터치 접촉과 가상 게임패드를 해제한다.
+Windows 호스트의 기본 영상 경로는 FFmpeg의 Windows Graphics Capture와 NVENC를 사용한다. `-capture-backend auto`는 `desk-capture.exe`가 있으면 네이티브 경로를 사용하고 시작 또는 실행 중 문제가 생기면 FFmpeg로 복구한다. 네이티브 경로는 Windows Graphics Capture에서 가장 최근 프레임을 가져와 D3D11에서 변환하고 NVENC로 인코딩하며, 브라우저가 키프레임을 요청하면 실행 중인 인코더에서 IDR을 생성한다. Go 호스트는 두 경로의 H.264 프레임을 RTP 패킷으로 나누어 Pion WebRTC로 전송한다. 브라우저는 영상의 비율과 회전을 반영해 입력 좌표를 변환한다. Windows 호스트는 마우스·키보드에 SendInput, 직접 멀티터치에 InjectTouchInput, 오디오에 WASAPI 루프백을 사용한다. 세션이 끝나면 키, 버튼, 터치 접촉과 가상 게임패드를 해제한다.
 
 연결 중 설정과 게임 입력은 [사용 안내](docs/google-connect.md), StarDesk 기능별 대응 범위는 [비교 기록](docs/installed-app-comparison.md)에 정리했다. 성능 수치와 재현 절차는 [터치 및 고속 영상 검증](benchmarks/touch-stream.md), 메시지 형식은 [공통 프로토콜](shared/protocol.md)을 참고한다.
 
