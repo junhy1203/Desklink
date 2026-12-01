@@ -91,7 +91,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         config.userContentController.addScriptMessageHandler(clipboard, contentWorld: .page, name: "desklinkClipboard")
         let controls = ControlMessages()
         controls.browser = self
-        config.userContentController.addScriptMessageHandler(controls, contentWorld: .page, name: "desklinkControl")
+        config.userContentController.add(controls, contentWorld: .page, name: "desklinkControl")
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
