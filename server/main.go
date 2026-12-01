@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,16 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "-apply-update" {
+		pid, err := strconv.ParseUint(os.Args[2], 10, 32)
+		if err == nil && pid != 0 {
+			err = runHostUpdateWorker(uint32(pid), os.Args[3], os.Args[4])
+		}
+		if err != nil {
+			dialog("Desklink 업데이트를 완료하지 못했습니다.\n" + err.Error())
+		}
+		return
+	}
 	flag.Parse()
 	switch *captureMode {
 	case "ffmpeg", "auto", "native":
@@ -221,6 +232,9 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if err := windows.SetPriorityClass(windows.CurrentProcess(), windows.HIGH_PRIORITY_CLASS); err != nil {
+		log.Printf("host CPU high priority unavailable: %v", err)
 	}
 	if *usbMediaPort < 0 || *usbMediaPort > 65535 {
 		log.Fatal("invalid USB media port")

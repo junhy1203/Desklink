@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,25 +46,45 @@ type display struct {
 }
 
 func (q Quality) args(d display) []string {
+	return q.encoderArgs(d, webrtc.MimeTypeH264)
+}
+
+func (q Quality) encoderArgs(d display, codec string) []string {
 	cursor := 1
 	if q.HideCursor {
 		cursor = 0
 	}
 	source := fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d", d.handle, q.FPS, cursor)
 	w, h := q.captureSize(d)
+	if codec != webrtc.MimeTypeH264 && min(w, h) < 144 {
+		scale := 144.0 / float64(min(w, h))
+		w, h = int(math.Ceil(float64(w)*scale/2))*2, int(math.Ceil(float64(h)*scale/2))*2
+	}
 	source += fmt.Sprintf(":width=%d:height=%d:resize_mode=scale_aspect:dup_frames=1", w, h)
 	// Fill missed capture intervals at the requested cadence before encoding.
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source,
 		"-r", strconv.Itoa(q.FPS), "-fps_mode", "cfr", "-delay", "0"}
 	rate := strconv.Itoa(q.Mbps) + "M"
 	bufferFrames := 1
-	if q.Preset == 3 {
+	if q.Preset == 3 || codec != webrtc.MimeTypeH264 {
 		// Let complex updates borrow an extra frame of rate-control budget.
 		// Spatial AQ works within the current picture and needs no lookahead.
 		bufferFrames = 2
 		args = append(args, "-spatial-aq", "1")
 	}
-	return append(args, "-an", "-c:v", "h264_nvenc", "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-profile:v", "baseline", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
+	switch codec {
+	case webrtc.MimeTypeAV1:
+		args = append(args, "-an", "-c:v", "av1_nvenc")
+	case webrtc.MimeTypeH265:
+		args = append(args, "-an", "-c:v", "hevc_nvenc", "-profile:v", "main")
+	default:
+		args = append(args, "-an", "-c:v", "h264_nvenc", "-profile:v", "baseline")
+	}
+	args = append(args, "-preset", fmt.Sprintf("p%d", q.Preset), "-tune", "ull", "-bf", "0", "-rc-lookahead", "0", "-rc", "vbr", "-b:v", rate, "-maxrate", rate, "-bufsize", fmt.Sprintf("%dk", bufferFrames*q.Mbps*1000/q.FPS), "-g", strconv.Itoa(q.FPS), "-zerolatency", "1", "-flush_packets", "1")
+	if codec == webrtc.MimeTypeAV1 {
+		return append(args, "-f", "ivf", "pipe:1")
+	}
+	return append(args, "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1")
 }
 
 func (q Quality) captureSize(d display) (int, int) {
@@ -110,6 +131,41 @@ type videoClock struct {
 	started   bool
 }
 
+type videoFrameDelay struct {
+	timestamp uint32
+	due       time.Time
+	behind    time.Time
+	reported  time.Time
+}
+
+func (d *videoFrameDelay) growing(now time.Time, timestamp uint32) bool {
+	if !d.due.IsZero() && timestamp == d.timestamp {
+		return false // Other RTP packets of the same picture.
+	}
+	if d.due.IsZero() {
+		d.due = now // Start when publication begins, excluding ICE or standby time.
+	} else {
+		d.due = d.due.Add(time.Duration(int32(timestamp-d.timestamp)) * time.Second / 90000)
+		if d.due.After(now) {
+			d.due = now // A frame that caught up becomes the new reference.
+		}
+	}
+	d.timestamp = timestamp
+	if now.Sub(d.due) < 100*time.Millisecond {
+		d.behind = time.Time{}
+		return false
+	}
+	if d.behind.IsZero() {
+		d.behind = now
+		return false
+	}
+	if now.Sub(d.behind) < 250*time.Millisecond || now.Sub(d.reported) < 2*time.Second {
+		return false
+	}
+	d.reported = now
+	return true
+}
+
 // Bound the burst on the network while leaving headroom for RTP overhead and
 // retransmissions. The small burst keeps ordinary frames at interactive latency.
 type videoPacer struct {
@@ -142,18 +198,52 @@ func (p *videoPacer) wait(ctx context.Context, payload int) error {
 	}
 }
 
+type captureBoundary struct {
+	mu       sync.Mutex
+	inFrame  bool
+	stopping bool
+}
+
+func (b *captureBoundary) begin() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopping {
+		return false
+	}
+	b.inFrame = true
+	return true
+}
+
+func (b *captureBoundary) complete() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.inFrame = false
+	return b.stopping
+}
+
+func (b *captureBoundary) stopAfterFrame() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopping = true
+	return !b.inFrame
+}
+
 // Both capture processes can start in parallel. Only the one with its gate
 // open can write to the peer or advance its shared RTP clock.
 type capturePublisher struct {
-	ctx     context.Context
-	out     rtpWriter
-	clock   *videoClock
-	gate    <-chan struct{}
-	staged  chan<- struct{}
-	handoff <-chan struct{}
-	active  bool
-	offset  uint32
-	pacer   *videoPacer
+	ctx        context.Context
+	out        rtpWriter
+	clock      *videoClock
+	gate       <-chan struct{}
+	staged     chan<- struct{}
+	boundary   *captureBoundary
+	active     bool
+	inFrame    bool
+	offset     uint32
+	frameTicks uint32
+	pacer      *videoPacer
+	delay      videoFrameDelay
+	lagged     chan<- struct{}
 }
 
 func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
@@ -165,8 +255,21 @@ func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
 		case <-p.gate:
 		}
 		p.active = true
-		if p.clock.started && int32(pkt.Timestamp-p.clock.timestamp) <= 0 {
-			p.offset = p.clock.timestamp + 1 - pkt.Timestamp
+		step := max(1, p.frameTicks)
+		if p.clock.started && int32(pkt.Timestamp-p.clock.timestamp) < int32(step) {
+			p.offset = p.clock.timestamp + step - pkt.Timestamp
+		}
+	}
+	if p.boundary != nil && !p.inFrame {
+		if !p.boundary.begin() {
+			return context.Canceled
+		}
+		p.inFrame = true
+	}
+	if p.lagged != nil && p.delay.growing(time.Now(), pkt.Timestamp) {
+		select {
+		case p.lagged <- struct{}{}:
+		default:
 		}
 	}
 	if p.pacer != nil {
@@ -183,11 +286,10 @@ func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
 	if err := p.out.WriteRTP(&packet); err != nil {
 		return err
 	}
-	if packet.Marker {
-		select {
-		case <-p.handoff:
+	if packet.Marker && p.boundary != nil {
+		p.inFrame = false
+		if p.boundary.complete() {
 			return context.Canceled
-		default:
 		}
 	}
 	return nil
@@ -199,8 +301,9 @@ type videoCapture struct {
 	ready        <-chan time.Time
 	staged       <-chan struct{}
 	gate         chan struct{}
-	handoff      chan struct{}
+	boundary     *captureBoundary
 	keyframes    chan struct{}
+	lagged       <-chan struct{}
 	lastKeyframe time.Time
 	native       atomic.Bool
 }
@@ -226,35 +329,57 @@ func (p *videoCapture) close() {
 }
 
 func (p *videoCapture) finishFrame() {
-	close(p.handoff)
-	timer := time.NewTimer(60 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-p.done:
-		p.stop()
-	case <-timer.C:
+	// Stop immediately between pictures. An in-flight picture must publish its
+	// last fragment before the new encoder starts using the shared RTP clock.
+	if p.boundary.stopAfterFrame() {
 		p.close()
+		return
 	}
+	<-p.done
+	p.stop()
 }
 
-func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality, peerReady, keyframes <-chan struct{}) error {
+type keyframeRecovery struct {
+	firstRequest time.Time
+	lastRestart  time.Time
+}
+
+func (r *keyframeRecovery) shouldRestart(now time.Time) bool {
+	sinceFirst := now.Sub(r.firstRequest)
+	if r.firstRequest.IsZero() || sinceFirst > 4*time.Second {
+		r.firstRequest = now
+		return false
+	}
+	// FFmpeg emits an IDR about once a second. Give it time to reach the
+	// receiver before starting a second capture for persistent requests.
+	return sinceFirst >= 1200*time.Millisecond && now.Sub(r.lastRestart) >= 15*time.Second
+}
+
+func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays *sessionDisplays, q Quality, updates chan Quality, peerReady, keyframes <-chan struct{}, online bool, codec string) error {
 	clock := new(videoClock)
 	start := time.Now()
-	backend := newCaptureBackend()
+	recovery := keyframeRecovery{lastRestart: start}
+	backend := newCaptureBackend(codec)
+	bytesPerMegabit := int64(200000)
+	if online {
+		// Pace internet streams at 125% of the video target before packet overhead.
+		bytesPerMegabit = 156250
+	}
 	begin := func(q Quality, standby, overlap bool) *videoCapture {
 		child, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		ready := make(chan time.Time, 1)
 		staged := make(chan struct{})
 		gate := make(chan struct{})
-		handoff := make(chan struct{})
+		boundary := new(captureBoundary)
+		lagged := make(chan struct{}, 1)
 		if !standby {
 			close(gate)
 		}
-		writer := &capturePublisher{ctx: child, out: track, clock: clock, gate: gate, staged: staged, handoff: handoff,
-			pacer: &videoPacer{bytesPerSecond: int64(q.Mbps) * 200000},
+		writer := &capturePublisher{ctx: child, out: track, clock: clock, gate: gate, staged: staged, boundary: boundary, frameTicks: uint32(90000 / q.FPS),
+			pacer: &videoPacer{bytesPerSecond: int64(q.Mbps) * bytesPerMegabit}, lagged: lagged,
 		}
-		capture := &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, handoff: handoff, keyframes: make(chan struct{}, 1)}
+		capture := &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, boundary: boundary, keyframes: make(chan struct{}, 1), lagged: lagged}
 		go func() { done <- backend.capture(child, writer, start, displays, q, capture, ready, overlap) }()
 		return capture
 	}
@@ -274,8 +399,10 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 		close(current.gate)
 	}
 	failures := 0
+	var lastCatchUp time.Time
 	for {
 		if current == nil {
+			recovery = keyframeRecovery{lastRestart: time.Now()}
 			current = begin(q, false, false)
 		}
 		select {
@@ -291,9 +418,26 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			} else {
 				log.Printf("receiver changed video settings: %dx%d, %d FPS, %d Mbps, P%d", next.Width, next.Height, next.FPS, next.Mbps, next.Preset)
 			}
+			lighter := next.Preset < q.Preset || next.FPS < q.FPS
 			q = next
+			if lighter {
+				current.finishFrame()
+				current = nil
+				continue
+			}
 		case <-keyframes:
-			current.requestKeyframe()
+			if current.requestKeyframe() || !recovery.shouldRestart(time.Now()) {
+				continue
+			}
+			log.Print("receiver still needs a video keyframe; refreshing capture")
+		case <-current.lagged:
+			if time.Since(lastCatchUp) < 8*time.Second {
+				continue
+			}
+			lastCatchUp = time.Now()
+			log.Print("video capture fell behind; switching to a fresh capture")
+			current.finishFrame()
+			current = nil
 			continue
 		case <-displays.changed:
 		case err := <-current.done:
@@ -328,6 +472,7 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, displays 
 			continue
 		}
 		failures = 0
+		recovery = keyframeRecovery{lastRestart: time.Now()}
 		next := begin(q, true, true)
 		timer := time.NewTimer(1500 * time.Millisecond)
 		select {

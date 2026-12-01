@@ -64,6 +64,9 @@ func forwardAVC(in io.Reader, out rtpWriter, seq *uint16, started time.Time, rea
 		case 1:
 			ms := binary.BigEndian.Uint32(header[3:7])&0xffffff | uint32(header[7])<<24
 			if first {
+				if len(config) == 0 || data[0]>>4 != 1 {
+					return errors.New("AVC stream must start with parameters and a keyframe")
+				}
 				base = uint32(time.Since(started).Microseconds()*9/100) - ms*90
 			}
 			ts := base + ms*90 // encoder has no B-frames

@@ -1,4 +1,4 @@
-import { cloud, onlineApp, settings, defaults, DeviceBusy, CloudSessionEnded, SignalingUnavailable, type Options } from "./cloud";
+import { cloud, iPadApp, iPadViewer, onlineApp, settings, defaults, DeviceBusy, CloudSessionEnded, SignalingUnavailable, type Options } from "./cloud";
 export type ConnectionChoice = "view" | "replace" | "cancel";
 export type Metrics = {
   fps?: number;
@@ -10,6 +10,8 @@ export type Metrics = {
   height?: number;
   jitter?: number;
   decode?: number;
+  recentDecode?: number;
+  recoveryFPS?: number;
   buffer?: number;
   dropped?: number;
   loss?: number;
@@ -17,6 +19,8 @@ export type Metrics = {
   route?: string;
   recentLoss?: number;
   recentBuffer?: number;
+  codec?: string;
+  av1Fallback?: "offer" | "answer";
 };
 export class Session {
   private pc = new RTCPeerConnection(
@@ -24,7 +28,10 @@ export class Session {
   );
   private tuning = this.pc.createDataChannel("quality", { ordered: true });
   private remote = "";
+  private lastGameMove = -Infinity;
   private viewOnly = false;
+  private av1Requested = false;
+  private av1Offered = false;
   private options = defaults;
   private lastQuality = "";
   private target = defaults.mbps;
@@ -32,6 +39,16 @@ export class Session {
   private badIntervals = 0;
   private stableSince?: number;
   private cutDuringLoss = false;
+  private lastCongestion = -Infinity;
+  private congestedAt?: number;
+  private provenRate?: number;
+  private lowBuffer?: number;
+  private lowRTT?: number;
+  private selectedPair?: string;
+  private queueSamples = 0;
+  private slowFrameSamples = 0;
+  private recoveryFPS?: number;
+  private encoderStableSince?: number;
   private stalledSince?: number;
   private lastRefresh = -Infinity;
   recoverVideo() {
@@ -39,18 +56,26 @@ export class Session {
     return this.configure(this.options, true);
   }
   configure(value: Options, force = false) {
+    if (!value.adaptive || value.fps !== this.options.fps) {
+      this.recoveryFPS = undefined;
+      this.slowFrameSamples = 0;
+      this.encoderStableSince = undefined;
+    }
     if (
       value.mbps !== this.options.mbps ||
       value.adaptive !== this.options.adaptive
     ) {
-      this.target = value.mbps;
+      this.target = value.adaptive
+        ? Math.min(value.mbps, this.options.adaptive ? this.target : defaults.mbps)
+        : value.mbps;
       this.badIntervals = 0;
       this.stableSince = undefined;
       this.cutDuringLoss = false;
       this.lastAdapt = performance.now();
+      this.provenRate = undefined;
     }
     this.options = value;
-    const quality = { ...settings(value, this.video), mbps: this.target };
+    const quality = { ...settings(value, this.video), mbps: this.target, fps: this.recoveryFPS ?? value.fps };
     const encoded = JSON.stringify(quality);
     if (
       this.tuning.readyState === "open" &&
@@ -127,6 +152,7 @@ export class Session {
     bytes: number;
     time: number;
     frames: number;
+    decodeTime?: number;
     receivedFrames?: number;
     presentedFrames?: number;
     lost: number;
@@ -145,6 +171,7 @@ export class Session {
     private touchStatus:(status:string)=>void,
     private hostName: (name: string) => void,
     private imeStatus: (status: string) => void,
+    private inputWarning: (status: string) => void,
   ) {
     this.motion.bufferedAmountLowThreshold = 64;
     this.motion.onbufferedamountlow = () => {
@@ -156,7 +183,8 @@ export class Session {
   async start(code: string, options: Options, chooseConflict: (busy: DeviceBusy) => Promise<ConnectionChoice>,
               onViewOnly: () => void) {
     this.options = options;
-    this.target = options.mbps;
+    this.av1Requested = options.preferAV1;
+    this.target = options.adaptive ? Math.min(defaults.mbps, options.mbps) : options.mbps;
     this.lastAdapt = performance.now();
     this.tuning.onopen = () => this.configure(this.options);
     this.tools.onmessage = (e) => {
@@ -210,9 +238,19 @@ export class Session {
     const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs;
     if (!codecs?.some((c) => c.mimeType.toLowerCase() === "video/h264"))
       throw Error("H.264 디코딩을 지원하는 브라우저가 필요합니다.");
-    // Preserve retransmission and redundancy formats when negotiating H.264.
-    if (tr.setCodecPreferences) tr.setCodecPreferences(codecs.filter((c) =>
-      ["video/h264", "video/rtx", "video/red", "video/ulpfec"].includes(c.mimeType.toLowerCase())));
+    // Preserve retransmission formats and keep H.264 available to older hosts.
+    if (tr.setCodecPreferences) {
+      const av1 = options.preferAV1 ? codecs.filter(c => c.mimeType.toLowerCase() === "video/av1" &&
+        !/(^|;)\s*profile=(?!0(?:\s*(?:;|$)))/i.test(c.sdpFmtpLine ?? "")) : [];
+      const hevc = iPadViewer && options.preferHEVC ? codecs.filter(c => c.mimeType.toLowerCase() === "video/h265") : [];
+      const fallback = codecs.filter(c => ["video/h264", "video/rtx", "video/red", "video/ulpfec"].includes(c.mimeType.toLowerCase()));
+      try { tr.setCodecPreferences([...av1, ...hevc, ...fallback]); }
+      catch (error) {
+        if (!av1.length && !hevc.length) throw error;
+        try { tr.setCodecPreferences([...hevc, ...fallback]); }
+        catch { tr.setCodecPreferences(fallback); }
+      }
+    }
     pc.ontrack = (e) => {
       if (e.track.kind === "audio") {
         (this.player.srcObject as MediaStream).addTrack(e.track);
@@ -225,6 +263,9 @@ export class Session {
             }
           });
         return;
+      }
+      if ("jitterBufferTarget" in e.receiver) {
+        try { e.receiver.jitterBufferTarget = 0; } catch { /* Keep the browser's automatic target. */ }
       }
       this.video.srcObject = new MediaStream([e.track]);
       this.video.play().catch(() => this.close("영상 재생에 실패했습니다."));
@@ -246,6 +287,7 @@ export class Session {
       else if (data === "ime-english") this.imeStatus("영문 입력");
       else if (data === "ime-toggled") this.imeStatus("한/영 전환");
       else if (data === "ime-error") this.imeStatus("Windows가 한/영 키를 받지 못했습니다.");
+      else if (data === "input-elevation-required") this.inputWarning("Windows가 관리자 권한 창의 원격 입력을 차단했습니다. PC에서 다른 창으로 전환하면 입력을 다시 사용할 수 있습니다.");
       else if(data==="display-ready" || data==="display-invalid" || data==="mouse-error"){
         this.touchStatus(data==="display-ready" ? "Windows 입력 대상 확인됨" :
           data==="display-invalid" ? "Windows 화면이 바뀌어 입력 대상을 다시 찾는 중입니다." : "Windows가 마우스 입력을 거부했습니다.");
@@ -303,8 +345,9 @@ export class Session {
       trickle,
       code,
       SDP: trickle ? description : pc.localDescription,
-      quality: settings(this.options, this.video),
+      quality: { ...settings(this.options, this.video), mbps: this.target },
     };
+    this.av1Offered = /^a=rtpmap:\d+\s+AV1\/90000(?:\s|$)/im.test(offer.SDP?.sdp ?? "");
     this.lastQuality = JSON.stringify(offer.quality);
     if (onlineApp) {
       try {
@@ -419,8 +462,10 @@ export class Session {
     const motion = this.gameMotion;
     motion.x = Math.max(-32768, Math.min(32768, motion.x + x));
     motion.y = Math.max(-32768, Math.min(32768, motion.y + y));
-    if (!motion.timer)
-      motion.timer = window.setTimeout(() => this.flushGameMouse(), 4);
+    if (motion.timer) return;
+    const wait = 4 - (performance.now() - this.lastGameMove);
+    if (wait <= 0) this.flushGameMouse();
+    else motion.timer = window.setTimeout(() => this.flushGameMouse(), wait);
   }
   private flushGameMouse() {
     const motion = this.gameMotion;
@@ -429,6 +474,7 @@ export class Session {
     const x = Math.trunc(motion.x), y = Math.trunc(motion.y);
     motion.x -= x;
     motion.y -= y;
+    if (x || y) this.lastGameMove = performance.now();
     // Keep each report within the Windows input helper's relative movement limit.
     const count = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / 2048);
     let previousX = 0, previousY = 0;
@@ -444,6 +490,7 @@ export class Session {
     if (op === 5) {
       clearTimeout(this.gameMotion.timer);
       this.gameMotion = { x: 0, y: 0, timer: 0 };
+      this.lastGameMove = -Infinity;
     } else if (op !== 1 && op !== 6 && this.gameMotion.timer) {
       this.flushGameMouse();
     }
@@ -474,6 +521,15 @@ export class Session {
     report.forEach((r) => {
       if (r.type === "transport" && r.selectedCandidatePairId) {
         const pair = report.get(r.selectedCandidatePairId);
+        if (r.selectedCandidatePairId !== this.selectedPair) {
+          this.selectedPair = r.selectedCandidatePairId;
+          this.lowRTT = undefined;
+          this.lowBuffer = undefined;
+          this.congestedAt = undefined;
+          this.provenRate = undefined;
+          this.queueSamples = 0;
+          this.lastCongestion = -Infinity;
+        }
         if (pair) {
           const local = report.get(pair.localCandidateId);
           const remote = report.get(pair.remoteCandidateId);
@@ -483,7 +539,12 @@ export class Session {
         if (pair?.currentRoundTripTime != null)
           m.rtt = 1000 * pair.currentRoundTripTime;
       }
+    });
+    report.forEach((r) => {
       if (r.type === "inbound-rtp" && r.kind === "video") {
+        if (r.codecId) m.codec = report.get(r.codecId)?.mimeType?.split("/")[1];
+        if (this.av1Requested && m.codec && m.codec.toLowerCase() !== "av1")
+          m.av1Fallback = this.av1Offered ? "answer" : "offer";
         const playback = this.video.getVideoPlaybackQuality?.();
         const presented = playback && playback.totalVideoFrames - playback.droppedVideoFrames;
         m.width = r.frameWidth;
@@ -501,6 +562,9 @@ export class Session {
           const dt = r.timestamp - this.prev.time;
           m.mbps = ((r.bytesReceived - this.prev.bytes) * 0.008) / dt;
           m.fps = ((r.framesDecoded - this.prev.frames) * 1000) / dt;
+          const decoded = r.framesDecoded - this.prev.frames;
+          if (decoded > 0 && typeof r.totalDecodeTime === "number" && this.prev.decodeTime !== undefined)
+            m.recentDecode = Math.max(0, 1000 * (r.totalDecodeTime - this.prev.decodeTime) / decoded);
           if (typeof r.framesReceived === "number" && this.prev.receivedFrames !== undefined)
             m.receivedFPS = Math.max(0, r.framesReceived - this.prev.receivedFrames) * 1000 / dt;
           if (presented !== undefined && this.prev.presentedFrames !== undefined)
@@ -525,43 +589,106 @@ export class Session {
           } else {
             this.stalledSince = undefined;
           }
-          if (this.options.adaptive && delivered + dropped >= 50) {
+          if (!document.hidden && delivered + dropped >= 50 && dt <= 2500) {
             const loss = m.recentLoss ?? 0;
             const buffer = m.recentBuffer ?? 0;
             const jitter = m.jitter ?? 0;
-            const queued = buffer > 90 && jitter > 20;
+            if (m.recentBuffer !== undefined)
+              this.lowBuffer = Math.min(this.lowBuffer ?? buffer, buffer);
+            const rtt = m.rtt;
+            if (rtt !== undefined)
+              this.lowRTT = Math.min(this.lowRTT ?? rtt, rtt);
+            const bufferRising = buffer >= 120 || (buffer >= 45 && buffer - (this.lowBuffer ?? buffer) >= 30);
+            const rttRising = rtt !== undefined && rtt - (this.lowRTT ?? rtt) >= 35 && m.mbps >= this.target * 0.55;
+            const previousRecoveryFPS = this.recoveryFPS;
+            if (this.options.adaptive && this.options.fps > 30 && m.receivedFPS !== undefined) {
+              const fps = this.options.fps;
+              const encodingLate = m.receivedFPS < fps * 0.7 && m.mbps >= 0.5 && bufferRising && loss < 3 && !rttRising;
+              this.slowFrameSamples = encodingLate ? Math.min(3, this.slowFrameSamples + 1) : 0;
+              if (this.recoveryFPS === undefined && this.slowFrameSamples >= 3) {
+                this.recoveryFPS = Math.max(30, Math.floor(fps * 0.75));
+                this.encoderStableSince = undefined;
+              } else if (this.recoveryFPS !== undefined) {
+                if (m.receivedFPS >= this.recoveryFPS * 0.9 && buffer < 45 && loss < 1 && !rttRising) {
+                  this.encoderStableSince ??= now;
+                  if (now - this.encoderStableSince >= 20000) {
+                    this.recoveryFPS = undefined;
+                  }
+                } else this.encoderStableSince = undefined;
+              }
+            }
+            this.queueSamples = bufferRising || rttRising ? Math.min(3, this.queueSamples + 1) : 0;
+            const delayQueued = this.queueSamples >= 3;
+            const queued = delayQueued || (buffer > 90 && jitter > 20);
+            if (this.options.adaptive) {
             const severe = loss >= 5 || (buffer > 150 && queued);
+            const heavyLoss = loss >= 8 && (queued || m.mbps >= Math.max(2, Math.min(8, this.target * 0.35)));
             this.badIntervals = loss > 1.5 || queued ? this.badIntervals + 1 : 0;
-            if (!stuck && loss <= 0.5 && buffer < 60 && jitter < 20) this.stableSince ??= now;
+            if (!stuck && !bufferRising && !rttRising && loss <= 0.5 && buffer < 60 && jitter < 20) this.stableSince ??= now;
             else this.stableSince = undefined;
             const floor = Math.min(3, this.options.mbps);
+            const highCeiling = this.options.mbps >= 32;
+            const rampInterval = highCeiling ? 8000 : 10000;
             let next = this.target;
             const sinceAdapt = now - this.lastAdapt;
-            if ((severe && sinceAdapt >= 2500) || (this.badIntervals >= 2 && sinceAdapt >= 3500)) {
+            if (this.stableSince !== undefined && now - this.stableSince >= 4000 && sinceAdapt >= 4000 &&
+                !this.recoveryFPS && m.mbps >= this.target * 0.65) this.provenRate = this.target;
+            if (heavyLoss || delayQueued) {
+              this.lastCongestion = now;
+              if (m.mbps >= this.target * 0.55)
+                this.congestedAt = Math.min(this.congestedAt ?? this.target, this.target);
+            }
+            if (heavyLoss && sinceAdapt >= 2000) {
+              // Leave headroom below the delivered rate while complex video is losing packets.
+              next = Math.max(floor, Math.floor(Math.min(this.target * 0.75, m.mbps * 0.85)));
+              this.cutDuringLoss = true;
+            } else if (delayQueued && sinceAdapt >= 3500) {
+              // Lower the load before the growing queue becomes packet loss.
+              if (!this.cutDuringLoss || m.mbps >= this.target * 0.65)
+                next = Math.max(floor, Math.floor(this.target * 0.8));
+              if (this.provenRate !== undefined && this.provenRate < this.target)
+                next = Math.min(next, this.provenRate);
+              if (next === this.target && bufferRising && !rttRising) this.recoverVideo();
+              this.cutDuringLoss = true;
+            } else if ((severe && sinceAdapt >= 2500) || (this.badIntervals >= 2 && sinceAdapt >= 3500)) {
               // On a lightly used link, repeated cuts without queueing do not help persistent loss.
               if (!this.cutDuringLoss || queued || m.mbps >= this.target * 0.7) {
                 next = Math.max(floor, Math.floor(this.target * 0.75));
                 this.cutDuringLoss = true;
               }
-            } else if (this.stableSince !== undefined && now - this.stableSince >= 10000 && sinceAdapt >= 10000) {
-              // Static frames can stay under the VBR target even on a healthy link.
+            } else if (this.stableSince !== undefined && now - this.stableSince >= rampInterval &&
+                sinceAdapt >= rampInterval && now - this.lastCongestion >= 20000 &&
+                (!highCeiling || m.mbps >= this.target * 0.65)) {
+              // Avoid restarting capture to raise an unused ceiling on static desktops.
               this.cutDuringLoss = false;
-              next = Math.min(this.options.mbps, Math.ceil(this.target * 1.25));
+              const canProbe = now - this.lastCongestion >= 90000;
+              const safeCeiling = this.congestedAt === undefined || canProbe ? this.options.mbps :
+                Math.max(this.target, Math.floor(this.congestedAt * 0.9));
+              const rise = this.congestedAt !== undefined ? (canProbe ? 1.05 : 1.1) : highCeiling ? 1.2 : 1.25;
+              next = Math.min(this.options.mbps, safeCeiling, Math.ceil(this.target * rise));
             }
             if (next !== this.target) {
+              if (next < this.target) this.provenRate = Math.min(this.provenRate ?? next, next);
               this.target = next;
               this.lastAdapt = now;
               this.badIntervals = 0;
               this.configure(this.options);
+            } else if (this.recoveryFPS !== previousRecoveryFPS) this.configure(this.options);
+            } else if (delayQueued && bufferRising && !rttRising) {
+              this.recoverVideo();
             }
           } else {
             this.stableSince = undefined;
+            this.queueSamples = 0;
+            this.slowFrameSamples = 0;
+            this.encoderStableSince = undefined;
           }
         }
         this.prev = {
           bytes: r.bytesReceived,
           time: r.timestamp,
           frames: r.framesDecoded,
+          decodeTime: r.totalDecodeTime,
           receivedFrames: r.framesReceived,
           presentedFrames: presented,
           lost,
@@ -573,6 +700,7 @@ export class Session {
       }
     });
     m.target = this.target;
+    m.recoveryFPS = this.recoveryFPS;
     if (!this.closed) this.stats(m);
   }
   close(reason: string) {

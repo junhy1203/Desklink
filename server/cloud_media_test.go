@@ -25,9 +25,14 @@ func TestApprovedCloudMedia(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { approvedCloudMedia(t, false, false) })
 	t.Run("trickle", func(t *testing.T) { approvedCloudMedia(t, true, false) })
 	t.Run("trusted-account", func(t *testing.T) { approvedCloudMedia(t, true, true) })
+	if os.Getenv("DESK_TEST_HEVC") == "1" {
+		t.Run("hevc", func(t *testing.T) { approvedCloudMedia(t, true, false, Quality{Width: 1920, Height: 1080, FPS: 60, Mbps: 9}) })
+		t.Run("hevc-native", func(t *testing.T) { approvedCloudMedia(t, true, false, Quality{FPS: 60, Mbps: 9}) })
+		t.Run("hevc-native-quality", func(t *testing.T) { approvedCloudMedia(t, true, false, Quality{FPS: 60, Mbps: 12, Preset: 3}) })
+	}
 }
 
-func approvedCloudMedia(t *testing.T, trickle, direct bool) {
+func approvedCloudMedia(t *testing.T, trickle, direct bool, hevcQuality ...Quality) {
 	*ffmpeg = os.Getenv("DESK_FFMPEG")
 	*input = os.Getenv("DESK_INPUT")
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -103,25 +108,61 @@ func approvedCloudMedia(t *testing.T, trickle, direct bool) {
 			}
 		})
 	}
-	_, err = pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+	transceiver, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
 	if err != nil {
 		t.Fatal(err)
+	}
+	withHEVC := len(hevcQuality) > 0
+	if withHEVC {
+		if !hostSupportsHEVC() {
+			t.Fatal("test GPU and pinned FFmpeg must support HEVC")
+		}
+		preferred := []webrtc.RTPCodecParameters{{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: 90000}, PayloadType: 116}}
+		if err := transceiver.SetCodecPreferences(preferred); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err = pc.CreateDataChannel("control", nil); err != nil {
 		t.Fatal(err)
 	}
 	packets := make(chan int, 1)
+	frames := 10
+	quality := Quality{Width: 960, Height: 540, FPS: 30}
+	if withHEVC {
+		frames = 60
+		quality = hevcQuality[0]
+	}
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if withHEVC && tr.Codec().MimeType != webrtc.MimeTypeH265 {
+			t.Error("expected HEVC track, received", tr.Codec().MimeType)
+		}
 		count := 0
+		var first, last uint32
+		var videoBytes int
 		for {
 			pkt, _, e := tr.ReadRTP()
 			if e != nil {
 				return
 			}
+			videoBytes += len(pkt.Payload)
 			if pkt.Marker {
+				if count == 0 {
+					first = pkt.Timestamp
+				} else if int32(pkt.Timestamp-last) <= 0 {
+					t.Error("non-increasing video timestamp")
+				}
+				last = pkt.Timestamp
 				count++
 			}
-			if count == 10 {
+			if count == frames {
+				if withHEVC {
+					rate := 90000 * float64(count-1) / float64(last-first)
+					if rate < 54 || rate > 66 {
+						t.Errorf("expected approximately 60 HEVC FPS, got %.1f", rate)
+					}
+					measuredMbps := float64(videoBytes*8) / 1e6 * rate / float64(count)
+					t.Logf("received %d H.265 frames at %.1f RTP FPS, video RTP %.2f Mbps with a %d Mbps target", count, rate, measuredMbps, quality.Mbps)
+				}
 				packets <- count
 				return
 			}
@@ -152,7 +193,7 @@ func approvedCloudMedia(t *testing.T, trickle, direct bool) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		p.accept(ctx, ac, "test-session", offer{SDP: o, Trickle: trickle, Quality: Quality{Width: 960, Height: 540, FPS: 30}})
+		p.accept(ctx, ac, "test-session", offer{SDP: o, Trickle: trickle, Quality: quality})
 	}()
 	defer func() { cancel(); <-finished }()
 	for !direct {
@@ -202,7 +243,7 @@ media:
 				t.Fatal(err)
 			}
 		case n := <-packets:
-			t.Logf("received %d completed H.264 RTP frames after host approval", n)
+			t.Logf("received %d completed video RTP frames after host approval", n)
 			break media
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())

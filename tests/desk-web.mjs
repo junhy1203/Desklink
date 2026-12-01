@@ -15,6 +15,10 @@ try {
   const page = await browser.newPage();
   if (nativeMouse) await page.addInitScript(app => {
     Object.defineProperty(navigator, "userAgent", {value:`${navigator.userAgent} ${app}`});
+    if (app.startsWith("DesklinkiPad/") && location.origin === "https://desk.junhyuk.site" &&
+        !localStorage.getItem("desklink.quality")) {
+      localStorage.setItem("desklink.quality", JSON.stringify({resolution:"native", fps:60, mbps:36, preset:3, adaptive:true}));
+    }
   }, nativeMouse === "ipad" ? "DesklinkiPad/1.0" : "DesklinkAndroid/1.1");
   if (iceFailure === "timeout") await page.clock.install();
   const host = await browser.newPage();
@@ -24,18 +28,24 @@ try {
     // Reproduce a STUN probe that never announces completion.
     Object.defineProperty(RTCPeerConnection.prototype, "iceGatheringState", {get: () => "gathering"});
     const realStats = RTCPeerConnection.prototype.getStats;
-    let samples = 0, frames = 0, received = 0, lost = 0;
+    let samples = 0, frames = 0, received = 0, lost = 0, bytes = 0, previousTime;
     RTCPeerConnection.prototype.getStats = function (...args) {
       if (!window.lossFixture) return realStats.apply(this, args);
+      const now = performance.now();
+      const heavy = window.lossFixture === "heavy";
+      const healthy = window.lossFixture === "healthy" || window.lossFixture === "healthy-busy";
       samples++;
       if (window.lossFixture !== "stalled") {
         frames += 60;
-        if (window.lossFixture !== "healthy") lost += 6;
+        if (!healthy) lost += heavy ? 10 : 6;
       }
-      received += 95;
+      received += heavy ? 90 : 95;
+      bytes += heavy || window.lossFixture === "healthy-busy"
+        ? Math.round((now - (previousTime ?? now)) * 1000) : 100_000;
+      previousTime = now;
       return Promise.resolve(new Map([["video", {
-        type:"inbound-rtp", kind:"video", ssrc:7, timestamp:performance.now(),
-        bytesReceived:samples * 100_000, framesDecoded:frames,
+        type:"inbound-rtp", kind:"video", ssrc:7, timestamp:now,
+        bytesReceived:bytes, framesDecoded:frames,
         packetsReceived:received, packetsLost:lost,
         jitter:0.005, jitterBufferDelay:samples, jitterBufferEmittedCount:samples * 60
       }]]));
@@ -89,6 +99,10 @@ try {
           }
           takeoverRequests++;
           assert.equal(b.offer.trickle,true);
+          if (nativeMouse === "ipad") {
+            const {width,height,fps,mbps,preset} = b.offer.quality;
+            assert.deepEqual({width,height,fps,mbps,preset},{width:0,height:0,fps:60,mbps:12,preset:3});
+          }
           assert.doesNotMatch(b.offer.SDP.sdp,/^a=(?:candidate:|end-of-candidates)/m);
           const offer = b.offer.SDP;
           answer = await host.evaluate(async offer => {
@@ -201,6 +215,31 @@ try {
   const drawer=page.locator(".sessionDrawer");
   const box=await drawer.boundingBox();
   assert.ok(box.x>=0 && box.y>=0 && box.x+box.width<=740 && box.y+box.height<=361);
+  if (nativeMouse === "ipad") {
+    await drawer.getByRole("button",{name:"디스플레이",exact:true}).click();
+    await drawer.getByText("화질 및 프레임 설정",{exact:true}).click();
+    assert.equal(await drawer.getByRole("button",{name:"원본 화질 · 60 FPS",exact:true}).getAttribute("aria-pressed"),"true");
+    const bitrate = drawer.getByRole("slider", {name:/비트레이트/});
+    assert.equal(await bitrate.inputValue(),"500");
+    assert.equal(await bitrate.getAttribute("max"),"500");
+    await page.evaluate(()=>window.lossFixture="healthy");
+    await page.waitForTimeout(9500);
+    assert.equal(await host.evaluate(()=>window.qualityUpdates.some(q=>q.mbps>12)),false,
+      "the maximum ceiling should not trigger a raise without video demand");
+    await page.evaluate(()=>window.lossFixture="healthy-busy");
+    await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps===15 && q.width===0 && q.height===0));
+    await page.evaluate(()=>window.lossFixture=undefined);
+    await drawer.getByRole("button",{name:"영상 · 9 Mbps / 60 FPS",exact:true}).click();
+    await drawer.getByLabel("전송 해상도").selectOption("auto");
+    const adaptive = drawer.getByRole("checkbox",{name:"회선 상태에 맞춰 비트레이트 자동 조절"});
+    await adaptive.uncheck();
+    for (let i=0;i<3;i++) await bitrate.press("ArrowRight");
+    await host.waitForFunction(()=>window.qualityUpdates.at(-1)?.mbps===12);
+    await adaptive.check();
+    assert.equal(await bitrate.inputValue(),"12");
+    await drawer.getByRole("button",{name:"조작",exact:true}).click();
+    console.log("PASS iPad original resolution at 60 FPS, maximum ceiling and demand-based adaptive ramp");
+  }
   await drawer.getByRole("button",{name:"회전",exact:true}).click();
   assert.equal(await page.locator(".stage.rotated").count(),1);
   const surface = await page.locator("video").evaluate(v => [v.clientWidth, v.clientHeight].map(n => Math.round(n * devicePixelRatio)));
@@ -222,6 +261,21 @@ try {
   else await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
   await page.getByText(/^마우스 고정됨/).waitFor();
   assert.equal(await page.locator("video").evaluate(v => getComputedStyle(v).cursor), "none");
+  const videoBounds = await page.locator("video").boundingBox();
+  await page.mouse.click(videoBounds.x + videoBounds.width / 2, videoBounds.y + videoBounds.height / 2);
+  if (nativeMouse) {
+    const menuBounds = await menu.boundingBox();
+    await page.mouse.click(menuBounds.x + menuBounds.width / 2, menuBounds.y + menuBounds.height / 2);
+    assert.equal(await menu.getAttribute("aria-expanded"),"false");
+  } else {
+    await host.waitForFunction(() => window.ops.some(([op,,flags]) => op === 7 && flags === 1) &&
+      window.ops.some(([op,,flags]) => op === 7 && flags === 0));
+  }
+  assert.equal(await page.locator(".stage.mouseCaptured").count(),1);
+  await page.locator("video").evaluate(v => v.blur());
+  assert.equal(await page.locator(".stage.mouseCaptured").count(),1);
+  if (!nativeMouse) assert.equal(await page.evaluate(() => document.pointerLockElement === document.querySelector("video")),true);
+  await page.locator("video").evaluate(v => v.focus());
   await host.evaluate(() => { window.ops = []; });
   await page.evaluate(native => {
     const video = document.querySelector("video");
@@ -264,6 +318,40 @@ try {
     window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[16,0,0,0]}));
   });
   assert.equal(await host.evaluate(() => window.ops.length),sent);
+  for (const shortcut of ["keyboard", "mouse", "floating-click"]) {
+    await menu.click();
+    await drawer.waitFor();
+    await drawer.getByRole("button",{name:"게임 마우스 고정",exact:true}).click();
+    if (nativeMouse) await page.evaluate(() => window.dispatchEvent(new CustomEvent("desklink:mouse-lock",{detail:true})));
+    await page.locator(".stage.mouseCaptured").waitFor();
+    if (shortcut === "keyboard") await page.keyboard.press("F8");
+    else if (shortcut === "floating-click") {
+      await page.evaluate(native => {
+        const stage = document.querySelector(".stage"), menu = stage.querySelector(".menuBall");
+        const s = stage.getBoundingClientRect(), b = menu.getBoundingClientRect();
+        const dx = Math.round(b.left + b.width / 2 - s.left - s.width / 2);
+        const dy = Math.round(b.top + b.height / 2 - s.top - s.height / 2);
+        if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[dx,dy,0,0]}));
+        else document.dispatchEvent(new MouseEvent("mousemove",{bubbles:true,movementX:dx,movementY:dy}));
+      }, nativeMouse);
+      await menu.locator("xpath=self::*[@data-locked-hover]").waitFor();
+      await page.evaluate(native => {
+        if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[0,0,1,0]}));
+        else document.querySelector("video").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,buttons:1}));
+      }, nativeMouse);
+    }
+    else if (nativeMouse) await page.evaluate(() => window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[0,0,6,0]})));
+    else {
+      await page.mouse.down({button:"right"});
+      await page.mouse.down({button:"middle"});
+      await page.mouse.up({button:"middle"});
+      await page.mouse.up({button:"right"});
+    }
+    await drawer.waitFor();
+    assert.equal(await page.locator(".stage.mouseCaptured").count(),0);
+    await drawer.getByRole("button",{name:"닫기",exact:true}).click();
+    await drawer.waitFor({state:"hidden"});
+  }
   await page.locator("video").evaluate(v => {
     v.focus();
     v.dispatchEvent(new KeyboardEvent("keydown",{code:"Lang1",key:"HangulMode",bubbles:true}));
@@ -302,6 +390,8 @@ try {
   await clipText.fill("수신기 한글\n다음 줄");
   await drawer.getByRole("button",{name:"Windows로 보내기"}).click();
   await host.waitForFunction(()=>window.clipboardText === "수신기 한글\n다음 줄");
+  const clipboardSync = drawer.getByRole("checkbox",{name:"텍스트 클립보드 동기화"});
+  await clipboardSync.check();
   console.log("PASS clipboard transfer without browser clipboard access and Hangul input feedback");
   await drawer.getByRole("button",{name:"연결 품질",exact:true}).click();
   await drawer.getByText(/최근 패킷 손실률/).waitFor();
@@ -322,9 +412,22 @@ try {
     const firstCut = window.qualityUpdates.findIndex(q=>q.mbps === 9);
     return firstCut >= 0 && window.qualityUpdates.slice(firstCut+1).some(q=>q.mbps === 12);
   },null,{timeout:20000});
+  await page.evaluate(()=>window.lossFixture="heavy");
+  await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps === 6));
+  await page.evaluate(()=>window.lossFixture="healthy");
+  await page.waitForTimeout(10500);
+  assert.equal(await host.evaluate(()=>window.qualityUpdates.filter(q=>!q.refresh).at(-1).mbps),6,
+    "after heavy loss, a healthy 10-second window alone must not restore the previous rate");
   await drawer.getByRole("button",{name:"조작",exact:true}).click();
   await drawer.getByRole("button",{name:"보기 전용",exact:true}).click();
   assert.equal(await drawer.getByRole("button",{name:"바탕 화면",exact:true}).isDisabled(),true);
+  await drawer.getByRole("button",{name:"호스트",exact:true}).click();
+  await drawer.getByText("클립보드 동기화 일시 중지",{exact:true}).waitFor();
+  assert.equal(await clipboardSync.isChecked(),true);
+  await drawer.getByRole("button",{name:"조작",exact:true}).click();
+  await drawer.getByRole("button",{name:"커서",exact:true}).click();
+  await drawer.getByRole("button",{name:"호스트",exact:true}).click();
+  assert.equal(await clipboardSync.isChecked(),true);
   await drawer.getByRole("button",{name:"닫기",exact:true}).click();
   await drawer.waitFor({state:"hidden"});
   assert.equal(await page.locator(".stage button:visible").count(),1);

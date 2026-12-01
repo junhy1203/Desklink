@@ -33,7 +33,8 @@ function connectAndroid(): Promise<MessagePort> {
 
 let requestID = 0;
 const android: ClipboardAccess = async (action, text) => {
-  const port = await connectAndroid();
+  const connection = connectAndroid();
+  const port = await connection;
   const id = ++requestID;
   return new Promise((resolve, reject) => {
     const clear = () => {
@@ -50,6 +51,10 @@ const android: ClipboardAccess = async (action, text) => {
     };
     const timer = window.setTimeout(() => {
       clear();
+      if (androidPort === connection) {
+        androidPort = undefined;
+        port.close();
+      }
       reject(Error("Android 클립보드 응답 시간이 초과되었습니다."));
     }, 2000);
     port.addEventListener("message", receive);
@@ -86,7 +91,8 @@ function sendText(session: Session, text: string) {
 }
 
 export function useClipboardSync(session: Session | null, available: boolean) {
-  const [enabled, setEnabled] = useState(false);
+  const [syncSession, setSyncSession] = useState<Session | null>(null);
+  const enabled = session !== null && syncSession === session;
   const [status, setStatus] = useState("");
   const [text, setText] = useState("");
   const [working, setWorking] = useState(false);
@@ -102,7 +108,7 @@ export function useClipboardSync(session: Session | null, available: boolean) {
 
   function toggle(active: boolean) {
     setStatus("");
-    setEnabled(active);
+    setSyncSession(active && available ? session : null);
     if (active && !provider() && navigator.clipboard) {
       // Chromium can grant read permission from this user gesture.
       void navigator.clipboard.readText().catch(() => {});
@@ -110,10 +116,13 @@ export function useClipboardSync(session: Session | null, available: boolean) {
   }
 
   useEffect(() => {
-    generation.current++;
-    setEnabled(false);
-    setStatus("");
+    setSyncSession(previous => previous === session ? previous : null);
     setText("");
+  }, [session]);
+
+  useEffect(() => {
+    generation.current++;
+    setStatus("");
     setWorking(false);
     manual.current = false;
   }, [session, available]);
@@ -220,5 +229,5 @@ export function useClipboardSync(session: Session | null, available: boolean) {
     }
   }
 
-  return { enabled, status, text, working, toggle, setText, transfer };
+  return { enabled, status: enabled && !available ? "클립보드 동기화 일시 중지" : status, text, working, toggle, setText, transfer };
 }

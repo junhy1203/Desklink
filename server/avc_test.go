@@ -19,6 +19,49 @@ func (c *packetCapture) WriteRTP(p *rtp.Packet) error {
 	return nil
 }
 
+func TestKeyframeRecoveryWaitsForPeriodicIDR(t *testing.T) {
+	start := time.Now()
+	r := keyframeRecovery{lastRestart: start}
+	if r.shouldRestart(start.Add(14*time.Second)) || r.shouldRestart(start.Add(15*time.Second)) {
+		t.Fatal("a new or early request should wait for the normal IDR")
+	}
+	if !r.shouldRestart(start.Add(16 * time.Second)) {
+		t.Fatal("requests continuing past the normal IDR should refresh the capture")
+	}
+	r = keyframeRecovery{lastRestart: start.Add(16 * time.Second)}
+	if r.shouldRestart(start.Add(17*time.Second)) || r.shouldRestart(start.Add(19*time.Second)) {
+		t.Fatal("restart cooldown must suppress continued requests")
+	}
+	if r.shouldRestart(start.Add(33 * time.Second)) {
+		t.Fatal("an isolated request after the pause should wait again")
+	}
+}
+
+func TestVideoFrameDelayRecoversAfterSustainedBacklog(t *testing.T) {
+	start := time.Now()
+	delay := new(videoFrameDelay)
+	first := ^uint32(0) - 1500
+	for i := 0; i < 8; i++ {
+		if delay.growing(start.Add(time.Duration(i)*time.Second/60), first+uint32(i)*1500) {
+			t.Fatal("regular frames, including RTP wrap, should not trigger recovery")
+		}
+	}
+	for i := 8; i < 19; i++ {
+		timestamp := first + uint32(i)*1500
+		now := start.Add(time.Duration(i)*time.Second/60 + time.Duration(i-7)*40*time.Millisecond)
+		got := delay.growing(now, timestamp)
+		if got != (i == 15) {
+			t.Fatalf("frame %d: recovery=%t", i, got)
+		}
+		if delay.growing(now.Add(time.Millisecond), timestamp) {
+			t.Fatal("another fragment of the same frame must not trigger recovery")
+		}
+	}
+	if delay.growing(start.Add(time.Second), first+90000) || !delay.behind.IsZero() {
+		t.Fatal("catch-up must clear the accumulated delay")
+	}
+}
+
 func TestNativeAccessUnits(t *testing.T) {
 	var input bytes.Buffer
 	input.WriteString("DLV1")
@@ -60,7 +103,7 @@ func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
 	}
 	gate := make(chan struct{})
 	staged := make(chan struct{})
-	next := &capturePublisher{ctx: context.Background(), out: sink, clock: clock, gate: gate, staged: staged}
+	next := &capturePublisher{ctx: context.Background(), out: sink, clock: clock, gate: gate, staged: staged, frameTicks: 1500}
 	done := make(chan error, 1)
 	source := &rtp.Packet{Header: rtp.Header{Timestamp: 3800}}
 	go func() {
@@ -79,9 +122,35 @@ func TestStandbyPublisherKeepsRTPClockContinuous(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, packet := range sink.packets[2:] {
-		if packet.Timestamp != 4101 || packet.SequenceNumber != uint16(3+i) {
+		if packet.Timestamp != 5600 || packet.SequenceNumber != uint16(3+i) {
 			t.Fatalf("handoff fragment %d timestamp %d, sequence %d", i, packet.Timestamp, packet.SequenceNumber)
 		}
+	}
+}
+
+func TestPublisherCompletesFrameBeforeSwitchingEncoders(t *testing.T) {
+	gate := make(chan struct{})
+	close(gate)
+	sink := new(packetCapture)
+	boundary := new(captureBoundary)
+	p := &capturePublisher{ctx: context.Background(), out: sink, clock: new(videoClock), gate: gate, staged: make(chan struct{}), boundary: boundary}
+	if err := p.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 1000}}); err != nil {
+		t.Fatal(err)
+	}
+	if boundary.stopAfterFrame() {
+		t.Fatal("standby must not interrupt a partially sent picture")
+	}
+	if err := p.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 1000, Marker: true}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("old capture should stop after the last fragment: %v", err)
+	}
+	if err := p.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 2500}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("old capture should not start a new frame: %v", err)
+	}
+	if len(sink.packets) != 2 || sink.packets[1].SequenceNumber != 2 || !sink.packets[1].Marker {
+		t.Fatal("old capture must deliver the final RTP fragment before releasing the clock")
+	}
+	if !new(captureBoundary).stopAfterFrame() {
+		t.Fatal("an idle capture should stop without waiting for another frame")
 	}
 }
 

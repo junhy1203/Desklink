@@ -191,7 +191,10 @@ public final class ViewerActivity extends Activity {
             @Override public boolean onCapturedPointerEvent(MotionEvent event) {
                 if (!connected || viewer != this || !hasPointerCapture()) return false;
                 int action = event.getActionMasked();
-                if (action == MotionEvent.ACTION_CANCEL) { releasePointerCapture(); return true; }
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[0,0,0,0]}))", null);
+                    return true;
+                }
                 float dx = 0, dy = 0;
                 if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
                     boolean pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
@@ -223,8 +226,13 @@ public final class ViewerActivity extends Activity {
         viewer.getSettings().setAllowFileAccess(false);
         viewer.getSettings().setAllowContentAccess(false);
         viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        String nativeVersion = "";
+        try {
+            nativeVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
         viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() +
-            " DesklinkAndroid/1.1 DesklinkClipboard/1");
+            " DesklinkAndroid/1.1 DesklinkClipboard/1" +
+            (nativeVersion == null || nativeVersion.isEmpty() ? "" : " DesklinkNativeVersion/" + nativeVersion));
         viewer.setWebViewClient(new WebViewClient() {
             private boolean notified;
             private boolean committed;

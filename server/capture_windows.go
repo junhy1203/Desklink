@@ -14,16 +14,19 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 )
 
 type captureBackend struct {
 	path   string
 	native atomic.Bool
+	codec  string
 }
 
-func newCaptureBackend() *captureBackend {
-	b := &captureBackend{path: filepath.Join(filepath.Dir(*input), "desk-capture.exe")}
-	if *captureMode != "ffmpeg" {
+func newCaptureBackend(codec string) *captureBackend {
+	b := &captureBackend{path: filepath.Join(filepath.Dir(*input), "desk-capture.exe"), codec: codec}
+	if *captureMode != "ffmpeg" && codec == webrtc.MimeTypeH264 {
 		info, err := os.Stat(b.path)
 		b.native.Store(*captureMode == "native" || (err == nil && !info.IsDir()))
 	}
@@ -73,8 +76,15 @@ func (b *captureBackend) capture(ctx context.Context, out rtpWriter, start time.
 			return err
 		}
 	}
-	return captureCommand(ctx, exec.Command(*ffmpeg, q.args(d)...), nil, func(r io.Reader) error {
-		return forwardAVC(r, out, &seq, start, firstFrame)
+	return captureCommand(ctx, exec.Command(*ffmpeg, q.encoderArgs(d, b.codec)...), nil, func(r io.Reader) error {
+		switch b.codec {
+		case webrtc.MimeTypeAV1:
+			return forwardAV1(r, out, &seq, start, firstFrame)
+		case webrtc.MimeTypeH265:
+			return forwardHEVC(r, out, &seq, start, firstFrame)
+		default:
+			return forwardAVC(r, out, &seq, start, firstFrame)
+		}
 	})
 }
 

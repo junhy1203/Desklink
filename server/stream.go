@@ -20,6 +20,7 @@ import (
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/windows"
 )
 
 type controls struct {
@@ -215,7 +216,13 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 		}()
 	}
-	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "desktop", "desklink")
+	codec := webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}
+	if *captureMode != "native" {
+		if preferred := preferredVideoCodec(req.SDP, hostSupportsAV1, hostSupportsHEVC); preferred != webrtc.MimeTypeH264 {
+			codec = webrtc.RTPCodecCapability{MimeType: preferred, ClockRate: 90000}
+		}
+	}
+	track, err := webrtc.NewTrackLocalStaticRTP(codec, "desktop", "desklink")
 	if err != nil {
 		return err
 	}
@@ -281,6 +288,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" ||
 				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" ||
+				state == "input-elevation-required" ||
 				state == "ime-korean" || state == "ime-english" || state == "ime-toggled" || state == "ime-error" {
 				controlMu.Lock()
 				if feedback != nil {
@@ -387,14 +395,14 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err = send(map[string]any{"answer": pc.LocalDescription()}); err != nil {
 		return err
 	}
-	return sendVideo(ctx, track, displays, q, updates, ready, keyframes)
+	return sendVideo(ctx, track, displays, q, updates, ready, keyframes, cloud != nil, codec.MimeType)
 }
 func captureCommand(ctx context.Context, cmd *exec.Cmd, keyframes <-chan struct{}, read func(io.Reader) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	// The encoder's job owns the complete process tree. Let it handle
 	// cancellation once instead of racing it against Cmd.Cancel.
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.HIGH_PRIORITY_CLASS}
 	cmd.Stderr = log.Writer()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -412,6 +420,7 @@ func captureCommand(ctx context.Context, cmd *exec.Cmd, keyframes <-chan struct{
 	if err = cmd.Start(); err != nil {
 		return err
 	}
+	go prioritizeCapture(ctx, cmd.Process.Pid)
 	if control != nil {
 		go func() {
 			for {

@@ -32,6 +32,9 @@ type HostStatus = {
   access?: { clipboard: boolean; hostChanges: boolean };
   os: string;
   version: string;
+  canUpdate?: boolean;
+  updating?: boolean;
+  updateStatus?: string;
 };
 
 export function Manager({ token, initialPage }: { token: string; initialPage: HostPage }) {
@@ -246,8 +249,13 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
         </section>}
         {page === "about" && <section className="deskCard hostSingle">
           <h2>Desklink Windows 호스트{state?.version ? " " + state.version : ""}</h2>
-          <div className="hostButtonRow"><a className="deskButton" href={service} target="_blank" rel="noreferrer">내 컴퓨터 열기</a>
+          <div className="hostButtonRow">
+            <button className="deskButton primary" disabled={!canControl || !state?.canUpdate || state.updating}
+              onClick={() => act("update")}>{state?.updating ? "업데이트 확인 중…" : "업데이트"}</button>
+            <a className="deskButton" href={service} target="_blank" rel="noreferrer">내 컴퓨터 열기</a>
             <button className="deskButton hostDanger" disabled={!canControl} onClick={() => act("quit")}>호스트 종료</button></div>
+          {state?.updateStatus && <p role="status">{state.updateStatus}</p>}
+          {state?.canUpdate && (state.active || state.pending) && <p>업데이트를 승인하면 원격 연결이 종료됩니다.</p>}
         </section>}
       </>}
       {error && <p className="deskFeedback" role="alert">{error}</p>}

@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Session, type ConnectionChoice, type Metrics } from "./session";
 import { scans } from "./keys";
 import "./style.css";
-import { defaults, iPadApp, onlineApp, type Options } from "./cloud";
+import { iPadApp, loadQualityOptions, onlineApp, saveQualityOptions, type Options } from "./cloud";
 import { QualityPanel } from "./panels";
 import { InputPanel, inputDefaults, type InputOptions } from "./input-settings";
 import "./workspace.css";
@@ -14,6 +14,16 @@ import "./session-menu.css";
 import "./console.css";
 import "./design.css";
 import "./remote.css";
+import { clientVersionLabel } from "./version";
+
+function nativeControl(action: "mouse" | "session", value: string) {
+  const control = (window as Window & {
+    webkit?: { messageHandlers?: { desklinkControl?: { postMessage: (message: object) => void } } };
+  }).webkit?.messageHandlers?.desklinkControl;
+  if (control) control.postMessage({ action, value });
+  else location.assign(`desklink-app://${action}?value=${value}`);
+  return Boolean(control);
+}
 import { Dashboard } from "./dashboard";
 import { FloatingControl } from "./floating-control";
 import { Icon } from "./design";
@@ -67,8 +77,11 @@ function App() {
   );
   const mouseButtons = useRef(0);
   const nativeMouse = iPadApp || navigator.userAgent.includes("DesklinkAndroid/1.1");
-  type MouseCaptureRequest = { active: boolean; timer: number; unlockKeyboard?: () => void };
+  type MouseCaptureRequest = { active: boolean; timer: number; retry?: number; x: number; y: number; reason?: string; unlockKeyboard?: () => void };
   const mouseCapture = useRef<MouseCaptureRequest | null>(null);
+  const autoMouseFailed = useRef(false);
+  const fallbackMouse = useRef<{ x: number; y: number } | undefined>(undefined);
+  const floatingButton = useRef<HTMLButtonElement>(null);
   const escapeHold = useRef<number | undefined>(undefined);
   const [mouseCaptured, setMouseCaptured] = useState(false);
   const [mouseNotice, setMouseNotice] = useState("");
@@ -76,16 +89,9 @@ function App() {
   const lastFrame = useRef(0),
     lastInteraction = useRef(0),
     lastRecovery = useRef(0);
-  const [options, setOptions] = useState<Options>(() => {
-    try {
-      return {
-        ...defaults,
-        ...JSON.parse(localStorage.getItem("desklink.quality") || "{}"),
-      };
-    } catch {
-      return defaults;
-    }
-  });
+  const frameDisplayDelay = useRef<number | undefined>(undefined);
+  const [options, setOptions] = useState<Options>(loadQualityOptions);
+  const [remoteHostVersion, setRemoteHostVersion] = useState("");
   const directTouch = input.mode === "direct";
   const forceHideCursor = directTouch && !mouseCaptured;
   const captureOptions = forceHideCursor ? { ...options, hideCursor: true } : options;
@@ -117,11 +123,14 @@ function App() {
   function stopMouseCapture() {
     const request = mouseCapture.current;
     mouseCapture.current = null;
+    fallbackMouse.current = undefined;
+    floatingButton.current?.removeAttribute("data-locked-hover");
     clearTimeout(request?.timer);
+    clearTimeout(request?.retry);
     clearTimeout(escapeHold.current);
     escapeHold.current = undefined;
     request?.unlockKeyboard?.();
-    if (nativeMouse && request) location.assign("desklink-app://mouse?value=unlock");
+    if (nativeMouse && request) nativeControl("mouse", "unlock");
     if (document.pointerLockElement && document.pointerLockElement === video.current)
       document.exitPointerLock();
     setMouseCaptured(false);
@@ -131,12 +140,17 @@ function App() {
   function changeInput(value: InputOptions) {
     if (viewOnly) return;
     stopMouseCapture();
+    autoMouseFailed.current = false;
     setInput(value);
     localStorage.setItem("desklink.input", JSON.stringify(value));
   }
   function dismissMenu() {
     setDrawer(false);
     video.current?.focus();
+  }
+  function openSessionSettings() {
+    stopMouseCapture();
+    setDrawer(true);
   }
   useEffect(() => {
     const candidate = session.current;
@@ -146,6 +160,8 @@ function App() {
       const value = JSON.parse(raw);
       if (typeof value.clipboard === "boolean" && typeof value.hostChanges === "boolean")
         setAccess({ clipboard: value.clipboard, hostChanges: value.hostChanges });
+      if (typeof value.hostVersion === "string" && /^\d+\.\d+\.\d+$/.test(value.hostVersion))
+        setRemoteHostVersion(value.hostVersion);
     }).catch(() => { /* Legacy hosts do not report permissions. */ });
   }, [drawer, message, access]);
   useEffect(() => {
@@ -162,7 +178,7 @@ function App() {
     const showing = busy && firstVideo;
     if (nativeSession.current !== showing && (iPadApp || navigator.userAgent.includes("DesklinkAndroid/"))) {
       nativeSession.current = showing;
-      location.assign("desklink-app://session?value=" + (showing ? "open" : "closed"));
+      nativeControl("session", showing ? "open" : "closed");
     }
   }, [busy, firstVideo]);
   useEffect(() => {
@@ -197,9 +213,14 @@ function App() {
       const first = contacts.current.values().next().value;
       if (first && !first.pen) session.current?.send(8, first.x, first.y, first.slot * 4 + 1);
     }, 50);
-    const frame = () => {
+    frameDisplayDelay.current = undefined;
+    const frame: VideoFrameRequestCallback = (_time, metadata) => {
       seen = true;
       lastFrame.current = performance.now();
+      if (metadata.receiveTime !== undefined && metadata.expectedDisplayTime >= metadata.receiveTime) {
+        const delay = metadata.expectedDisplayTime - metadata.receiveTime;
+        frameDisplayDelay.current = (frameDisplayDelay.current ?? delay) * 0.9 + delay * 0.1;
+      }
       id = v.requestVideoFrameCallback(frame);
     };
     if (v.requestVideoFrameCallback) id = v.requestVideoFrameCallback(frame);
@@ -255,7 +276,7 @@ function App() {
       clearTimeout(timer);
       timer = window.setTimeout(() => session.current?.configure(captureOptions), 450);
     };
-    localStorage.setItem("desklink.quality", JSON.stringify(options));
+    saveQualityOptions(options);
     tune();
     if (options.resolution === "auto") window.addEventListener("resize", tune);
     return () => {
@@ -265,6 +286,7 @@ function App() {
   }, [options, rotated, forceHideCursor]);
   async function connect(target: string, name = "Windows 호스트") {
     if (!video.current || session.current) return;
+    autoMouseFailed.current = false;
     setMessage("연결 준비 중");
     setMetrics({});
     setBusy(true);
@@ -278,6 +300,7 @@ function App() {
     setFirstVideo(false);
     setNotice("");
     setAccess(undefined);
+    setRemoteHostVersion("");
     setGame(false);
     setTyping(false);
     setTyped("");
@@ -323,6 +346,7 @@ function App() {
         setTouchStatus,
         setPeer,
         showIME,
+        setMouseNotice,
       );
       session.current = candidate;
       setCode("");
@@ -365,8 +389,11 @@ function App() {
   ) {
     if (drawer || input.mode === "view") return;
     if (e.pointerType === "mouse") {
-      if (mouseCapture.current?.active || document.pointerLockElement === e.currentTarget) return;
-      if (mouseCapture.current) {
+      if (mouseCapture.current?.active || document.pointerLockElement === e.currentTarget) {
+        if (nativeMouse) e.preventDefault();
+        return;
+      }
+      if (mouseCapture.current && !nativeMouse) {
         updateMouseButtons(e.buttons);
         return;
       }
@@ -374,13 +401,20 @@ function App() {
     if (input.mode === "pad" && e.pointerType === "mouse") {
       e.preventDefault();
       const v = e.currentTarget;
+      const previous = fallbackMouse.current;
+      fallbackMouse.current = { x: e.clientX, y: e.clientY };
       if (action === "down") {
         lastInteraction.current = performance.now();
         v.focus();
-        if (nativeMouse || "requestPointerLock" in v) lockMouse(v);
-        if (!mouseCapture.current) v.setPointerCapture(e.pointerId);
+        if ((!nativeMouse || !autoMouseFailed.current) && (nativeMouse || "requestPointerLock" in v)) lockMouse(v);
+        if (nativeMouse || !mouseCapture.current) v.setPointerCapture(e.pointerId);
       }
-      if (action === "move") moveGameMouse(e.movementX, e.movementY);
+      if (action === "move") {
+        moveGameMouse(
+          e.movementX || (nativeMouse && previous ? e.clientX - previous.x : 0),
+          e.movementY || (nativeMouse && previous ? e.clientY - previous.y : 0),
+        );
+      }
       // A chorded second button is delivered as pointermove.
       updateMouseButtons(e.buttons);
       return;
@@ -534,14 +568,30 @@ function App() {
     const failed = () => {
       if (mouseCapture.current !== request) return;
       stopMouseCapture();
-      setMouseNotice(iPadApp ? "마우스를 연결하고 앱을 전체 화면으로 열어 주세요." :
+      autoMouseFailed.current = true;
+      setMouseNotice(iPadApp ? (request.reason === "inactive" ? "Desklink를 전면에 열고 마우스 고정을 다시 선택하세요." :
+        request.reason === "mouse" ? "iPadOS가 잠금에 사용할 마우스 입력을 보고하지 않았습니다. 마우스를 다시 연결해 주세요." :
+        request.reason === "scene" ? "iPadOS가 마우스 잠금을 허용하지 않았습니다. Desklink가 iPad 화면 전체를 사용 중인지 확인하세요." :
+        "iPad 앱에서 잠금 응답이 오지 않았습니다. 게임 마우스 고정 버튼으로 다시 시도할 수 있습니다.") :
         nativeMouse ? "마우스를 연결하고 앱 화면을 선택한 뒤 다시 시도하세요." :
         "브라우저에서 마우스 고정을 허용해 주세요.");
     };
-    const request: MouseCaptureRequest = { active: false, timer: window.setTimeout(failed, 2500) };
+    const rect = stage.current?.getBoundingClientRect();
+    const request: MouseCaptureRequest = {
+      active: false, timer: window.setTimeout(failed, 2500),
+      x: rect ? rect.left + rect.width / 2 : innerWidth / 2,
+      y: rect ? rect.top + rect.height / 2 : innerHeight / 2,
+    };
     mouseCapture.current = request;
     if (nativeMouse) {
-      location.assign("desklink-app://mouse?value=lock");
+      nativeControl("mouse", "lock");
+      if (iPadApp) request.retry = window.setTimeout(() => {
+        if (mouseCapture.current !== request || request.active) return;
+        nativeControl("session", "open");
+        request.retry = window.setTimeout(() => {
+          if (mouseCapture.current === request && !request.active) nativeControl("mouse", "lock");
+        }, 150);
+      }, 800);
       return;
     }
     // The request must begin in the click handler to use the browser's user activation.
@@ -569,12 +619,15 @@ function App() {
     const request = mouseCapture.current;
     if (!request || request.active) return;
     clearTimeout(request.timer);
+    clearTimeout(request.retry);
     request.active = true;
+    autoMouseFailed.current = false;
+    fallbackMouse.current = undefined;
     setMouseCaptured(true);
-    setMouseNotice(nativeMouse && !iPadApp ? "마우스 고정됨 · Esc 5초 또는 뒤로 해제" : "마우스 고정됨 · Esc 5초로 해제");
+    setMouseNotice("마우스 고정됨 · 화면 가장자리의 버튼이 밝아지면 클릭 · F8로 설정 · Esc 5초로 해제");
   }
   const lockIPadCursor = useEffectEvent(() => {
-    if (!video.current || document.hidden || drawer || input.mode !== "pad") return;
+    if (!video.current || document.hidden || drawer || input.mode !== "pad" || autoMouseFailed.current) return;
     video.current.focus({ preventScroll: true });
     lockMouse(video.current);
   });
@@ -588,6 +641,26 @@ function App() {
     lastInteraction.current = performance.now();
     session.current?.moveGameMouse(rotated ? dy : dx, rotated ? -dx : dy);
   }
+  function capturedMouseInput(dx: number, dy: number, buttons: number) {
+    const request = mouseCapture.current, button = floatingButton.current;
+    const screen = stage.current;
+    if (request && button && screen) {
+      const bounds = screen.getBoundingClientRect(), hit = button.getBoundingClientRect();
+      request.x = Math.min(bounds.right, Math.max(bounds.left, request.x + dx));
+      request.y = Math.min(bounds.bottom, Math.max(bounds.top, request.y + dy));
+      const onLeft = screen.dataset.dock === "left";
+      const hovered = request.x >= (onLeft ? bounds.left : hit.left) && request.x <= (onLeft ? hit.right : bounds.right) &&
+        request.y >= hit.top && request.y <= hit.bottom;
+      button.toggleAttribute("data-locked-hover", hovered);
+      if (hovered && buttons === 1 && mouseButtons.current === 0) {
+        openSessionSettings();
+        return false;
+      }
+    }
+    moveGameMouse(dx, dy);
+    updateMouseButtons(buttons);
+    return true;
+  }
   const browserLockChanged = useEffectEvent(() => {
     if (!document.pointerLockElement || document.pointerLockElement !== video.current) {
       if (mouseCapture.current?.active) stopMouseCapture();
@@ -597,18 +670,22 @@ function App() {
   const browserMouse = useEffectEvent((event: MouseEvent) => {
     const v = video.current;
     if (!mouseCapture.current?.active || !v || document.pointerLockElement !== v) return;
-    if (event.type === "mousemove") {
-      moveGameMouse(event.movementX, event.movementY);
-    } else {
+    if ((event.buttons & 6) === 6) {
+      event.preventDefault();
+      openSessionSettings();
+      return;
+    }
+    const moving = event.type === "mousemove";
+    if (!moving) {
       event.preventDefault();
       lastInteraction.current = performance.now();
     }
-    updateMouseButtons(event.buttons);
+    capturedMouseInput(moving ? event.movementX : 0, moving ? event.movementY : 0, event.buttons);
   });
   const nativeLockChanged = useEffectEvent((event: Event) => {
     if ((event as CustomEvent<boolean>).detail === true) {
       if (mouseCapture.current) confirmMouseCapture();
-      else location.assign("desklink-app://mouse?value=unlock");
+      else nativeControl("mouse", "unlock");
     } else if (mouseCapture.current?.active) stopMouseCapture();
   });
   const nativeMouseInput = useEffectEvent((event: Event) => {
@@ -617,32 +694,70 @@ function App() {
     if (!data) { stopMouseCapture(); return; }
     confirmMouseCapture(); // Older Android builds signal capture with their first report.
     const [dx, dy, buttons, wheel] = data;
-    moveGameMouse(dx, dy);
-    updateMouseButtons(buttons);
+    if ((buttons & 6) === 6) {
+      openSessionSettings();
+      return;
+    }
+    if (!capturedMouseInput(dx, dy, buttons)) return;
     if (wheel) session.current?.send(4, 0, input.reverse ? -wheel : wheel);
   });
+  const capturedKeyboard = useEffectEvent((event: KeyboardEvent) => {
+    if (!mouseCapture.current?.active) return;
+    if (event.code === "F8") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "keydown" && !event.repeat) openSessionSettings();
+      return;
+    }
+    keyboard(event, event.type === "keydown");
+    event.stopPropagation();
+  });
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => capturedKeyboard(event);
+    document.addEventListener("keydown", handle, true);
+    document.addEventListener("keyup", handle, true);
+    return () => {
+      document.removeEventListener("keydown", handle, true);
+      document.removeEventListener("keyup", handle, true);
+    };
+  }, []);
   useEffect(() => {
     if (nativeMouse) {
       const lockChanged = (event: Event) => nativeLockChanged(event);
       const handle = (event: Event) => nativeMouseInput(event);
+      const lockStatus = (event: Event) => {
+        const request = mouseCapture.current;
+        if (request && !request.active) request.reason = (event as CustomEvent<string>).detail;
+      };
+      const ignoreLocalClick = (event: MouseEvent) => {
+        if (!mouseCapture.current?.active || !("pointerType" in event) || event.pointerType !== "mouse") return;
+        event.preventDefault();
+        event.stopPropagation();
+      };
       window.addEventListener("desklink:mouse-lock", lockChanged);
+      window.addEventListener("desklink:mouse-status", lockStatus);
       window.addEventListener("desklink:mouse", handle);
+      document.addEventListener("click", ignoreLocalClick, true);
+      document.addEventListener("auxclick", ignoreLocalClick, true);
       return () => {
         window.removeEventListener("desklink:mouse-lock", lockChanged);
+        window.removeEventListener("desklink:mouse-status", lockStatus);
         window.removeEventListener("desklink:mouse", handle);
+        document.removeEventListener("click", ignoreLocalClick, true);
+        document.removeEventListener("auxclick", ignoreLocalClick, true);
       };
     }
     const lockChanged = () => browserLockChanged();
     const handle = (event: MouseEvent) => browserMouse(event);
     document.addEventListener("pointerlockchange", lockChanged);
     document.addEventListener("mousemove", handle);
-    document.addEventListener("mousedown", handle);
-    document.addEventListener("mouseup", handle);
+    document.addEventListener("mousedown", handle, true);
+    document.addEventListener("mouseup", handle, true);
     return () => {
       document.removeEventListener("pointerlockchange", lockChanged);
       document.removeEventListener("mousemove", handle);
-      document.removeEventListener("mousedown", handle);
-      document.removeEventListener("mouseup", handle);
+      document.removeEventListener("mousedown", handle, true);
+      document.removeEventListener("mouseup", handle, true);
     };
   }, [nativeMouse]);
   useEffect(() => {
@@ -650,7 +765,7 @@ function App() {
     const timer = window.setTimeout(() => setMouseNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [mouseNotice]);
-  function keyboard(e: React.KeyboardEvent, down: boolean) {
+  function keyboard(e: React.KeyboardEvent | KeyboardEvent, down: boolean) {
     if (mouseCapture.current && e.code === "Escape") {
       e.preventDefault();
       if (down) {
@@ -749,7 +864,9 @@ function App() {
             onLostPointerCapture={(e) => {
               if (contacts.current.has(e.pointerId) || pad.current.points.has(e.pointerId)) release();
             }}
-            onBlur={stopMouseCapture}
+            onBlur={() => {
+              if (!mouseCapture.current) release();
+            }}
             onKeyDown={(e) => keyboard(e, true)}
             onKeyUp={(e) => keyboard(e, false)}
             onWheel={(e) => {
@@ -790,13 +907,10 @@ function App() {
               <button onClick={() => session.current?.close("연결 요청 취소")}>연결 취소</button>
             </div>
           )}
-          {busy && firstVideo && <FloatingControl stage={stage} expanded={drawer}
+          {busy && firstVideo && <FloatingControl stage={stage} control={floatingButton} expanded={drawer}
             toggle={() => {
               if (drawer) dismissMenu();
-              else {
-                stopMouseCapture();
-                setDrawer(true);
-              }
+              else openSessionSettings();
             }} />}
           {busy && xbox && (
             <GamepadRelay
@@ -1126,7 +1240,7 @@ function App() {
               <label className="lockToggle">
                 <input
                   type="checkbox"
-                  disabled={!clipboardAvailable}
+                  disabled={!clipboardAvailable && !clipboard.enabled}
                   checked={clipboard.enabled}
                   onChange={(e) => clipboard.toggle(e.target.checked)}
                 />
@@ -1179,9 +1293,11 @@ function App() {
             <section hidden={toolPage !== "network"}>
             <details className="diagnostics" open>
               <summary>수신 통계</summary>
+              <p>{clientVersionLabel} · Windows 호스트 {remoteHostVersion || "버전 확인 불가"}</p>
               <p>{visualState}</p>
               <div className="controls">
                 <span>{metrics.route || "경로 확인 중"}</span>
+                {metrics.codec && <span>{metrics.codec.toUpperCase()}</span>}
                 <span>
                   {metrics.width
                     ? metrics.width + " × " + metrics.height
@@ -1192,11 +1308,14 @@ function App() {
                 <span>현재 목표 {value(metrics.target)} Mbps</span>
                 <span>RTT {value(metrics.rtt)} ms</span>
               </div>
+              {metrics.av1Fallback && <p>{metrics.av1Fallback === "offer" ?
+                "이 기기의 WebRTC에서 AV1을 제안하지 않았습니다." : "호스트와 AV1 협상이 성립하지 않았습니다."}</p>}
+              {metrics.recoveryFPS !== undefined && <p>프레임 저하를 복구하는 동안 {metrics.recoveryFPS} FPS로 전송 중입니다.</p>}
               <p>
                 수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
               </p>
               <p>
-                최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms
+                최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms · 최근 프레임당 디코딩 {value(metrics.recentDecode, 1)} ms
               </p>
               <p>
                 지터 {value(metrics.jitter, 1)} ms · 누적 패킷 손실률{" "}
@@ -1206,6 +1325,7 @@ function App() {
                 평균 디코딩 {value(metrics.decode, 1)} ms · 평균 지터 버퍼 대기{" "}
                 {value(metrics.buffer, 1)} ms
               </p>
+              {frameDisplayDelay.current !== undefined && <p>영상 수신부터 표시까지 약 {value(frameDisplayDelay.current, 1)} ms</p>}
             </details>
             <button
               disabled={message !== "연결됨"}
