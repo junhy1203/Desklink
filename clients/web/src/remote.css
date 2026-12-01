@@ -26,6 +26,10 @@
 .stage.directTouch > video {
   cursor: none;
 }
+.stage.mouseCaptured,
+.stage.mouseCaptured * {
+  cursor: none !important;
+}
 .stage.rotated > video, .stage.rotated:fullscreen > video {
   width: 100dvh;
   height: 100vw;

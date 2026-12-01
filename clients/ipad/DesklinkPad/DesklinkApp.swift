@@ -56,6 +56,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
     private var directClipboardAllowed: Bool?
     private var wantsLock = false
     private var actualLock = false
+    private var escapeHold: Task<Void, Never>?
+    private weak var escapeButton: GCControllerButtonInput?
     private weak var mouse: GCMouseInput?
     private var displayLink: CADisplayLink?
     private var dx: Float = 0
@@ -90,6 +92,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         center.addObserver(self, selector: #selector(mouseStateChanged), name: UIPointerLockState.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCMouseDidConnect, object: nil)
         center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCMouseDidDisconnect, object: nil)
+        center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCKeyboardDidConnect, object: nil)
+        center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCKeyboardDidDisconnect, object: nil)
         center.addObserver(self, selector: #selector(resignActive), name: UIApplication.willResignActiveNotification, object: nil)
         Task {
             await migrateLogin()
@@ -337,23 +341,72 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
     }
 
     private func setMouseLockPreference(_ value: Bool) {
+        if !value { cancelEscapeHold() }
         guard wantsLock != value else { return }
         wantsLock = value
         setNeedsUpdateOfPrefersPointerLocked()
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     }
 
+    private func cancelEscapeHold() {
+        escapeHold?.cancel()
+        escapeHold = nil
+    }
+
+    private func beginEscapeHold() {
+        guard escapeHold == nil else { return }
+        escapeHold = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.unlock()
+        }
+    }
+
+    private func updateEscapeButton(locked: Bool) {
+        let keyboard = locked ? GCKeyboard.coalesced : nil
+        let button = keyboard?.keyboardInput?.button(forKeyCode: .escape)
+        if escapeButton === button { return }
+        escapeButton?.pressedChangedHandler = nil
+        escapeButton = button
+        cancelEscapeHold()
+        keyboard?.handlerQueue = .main
+        button?.pressedChangedHandler = { [weak self] input, _, pressed in
+            guard let self, self.escapeButton === input, self.actualLock else { return }
+            if pressed { self.beginEscapeHold() }
+            else { self.cancelEscapeHold() }
+        }
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var forwarded = presses
         if wantsLock && presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
-            unlock()
-        } else if streaming && presses.contains(where: {
+            forwarded = Set(presses.filter { $0.key?.keyCode != .keyboardEscape })
+            beginEscapeHold()
+        }
+        guard !forwarded.isEmpty else { return }
+        if streaming && forwarded.contains(where: {
             $0.key?.keyCode == .keyboardCapsLock || $0.key?.keyCode == .keyboardHangul
         }) {
             dispatch("desklink:hangul", true)
-            if !actualLock { super.pressesBegan(presses, with: event) }
+            if !actualLock { super.pressesBegan(forwarded, with: event) }
         } else {
-            super.pressesBegan(presses, with: event)
+            super.pressesBegan(forwarded, with: event)
         }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let forwarded = finishEscapePress(presses)
+        if !forwarded.isEmpty { super.pressesEnded(forwarded, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let forwarded = finishEscapePress(presses)
+        if !forwarded.isEmpty { super.pressesCancelled(forwarded, with: event) }
+    }
+
+    private func finishEscapePress(_ presses: Set<UIPress>) -> Set<UIPress> {
+        guard escapeHold != nil, presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) else { return presses }
+        cancelEscapeHold()
+        return Set(presses.filter { $0.key?.keyCode != .keyboardEscape })
     }
 
     @objc private func mouseStateChanged() {
@@ -369,6 +422,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 dispatch("desklink:mouse", NSNull())
             }
         }
+        updateEscapeButton(locked: locked)
         let capturedInput = locked ? next : nil
         if capturedInput === mouse { return }
         if locked && buttons != 0 { dispatch("desklink:mouse", [0, 0, 0, 0]) }

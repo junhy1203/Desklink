@@ -30,6 +30,8 @@ export class Session {
   private target = defaults.mbps;
   private lastAdapt = 0;
   private badIntervals = 0;
+  private stableSince?: number;
+  private cutDuringLoss = false;
   private stalledSince?: number;
   private lastRefresh = -Infinity;
   recoverVideo() {
@@ -43,6 +45,8 @@ export class Session {
     ) {
       this.target = value.mbps;
       this.badIntervals = 0;
+      this.stableSince = undefined;
+      this.cutDuringLoss = false;
       this.lastAdapt = performance.now();
     }
     this.options = value;
@@ -525,25 +529,33 @@ export class Session {
             const loss = m.recentLoss ?? 0;
             const buffer = m.recentBuffer ?? 0;
             const jitter = m.jitter ?? 0;
-            const severe = loss >= 5 || (buffer > 150 && jitter > 20);
-            this.badIntervals = loss > 1.5 || (buffer > 90 && jitter > 20) ? this.badIntervals + 1 : 0;
+            const queued = buffer > 90 && jitter > 20;
+            const severe = loss >= 5 || (buffer > 150 && queued);
+            this.badIntervals = loss > 1.5 || queued ? this.badIntervals + 1 : 0;
+            if (loss <= 0.5 && buffer < 60 && jitter < 20) this.stableSince ??= now;
+            else this.stableSince = undefined;
             const floor = Math.min(3, this.options.mbps);
             let next = this.target;
             const sinceAdapt = now - this.lastAdapt;
             if ((severe && sinceAdapt >= 2500) || (this.badIntervals >= 2 && sinceAdapt >= 3500)) {
-              // Static content can use much less bandwidth than the link can carry.
-              next = Math.max(floor, Math.ceil(this.target * 0.75));
-            } else if (
-              !dropped && buffer < 60 && sinceAdapt >= 30000 &&
-              m.mbps > this.target * 0.8
-            )
-              next = Math.min(this.options.mbps, Math.ceil(this.target * 1.15));
+              // On a lightly used link, repeated cuts without queueing do not help persistent loss.
+              if (!this.cutDuringLoss || queued || m.mbps >= this.target * 0.7) {
+                next = Math.max(floor, Math.floor(this.target * 0.75));
+                this.cutDuringLoss = true;
+              }
+            } else if (this.stableSince !== undefined && now - this.stableSince >= 10000 && sinceAdapt >= 10000) {
+              // Static frames can stay under the VBR target even on a healthy link.
+              this.cutDuringLoss = false;
+              next = Math.min(this.options.mbps, Math.ceil(this.target * 1.25));
+            }
             if (next !== this.target) {
               this.target = next;
               this.lastAdapt = now;
               this.badIntervals = 0;
               this.configure(this.options);
             }
+          } else {
+            this.stableSince = undefined;
           }
         }
         this.prev = {

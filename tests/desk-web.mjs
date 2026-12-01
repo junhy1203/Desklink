@@ -30,7 +30,7 @@ try {
       samples++;
       if (window.lossFixture !== "stalled") {
         frames += 60;
-        lost += 5;
+        if (window.lossFixture !== "healthy") lost += 6;
       }
       received += 95;
       return Promise.resolve(new Map([["video", {
@@ -221,12 +221,13 @@ try {
   });
   else await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
   await page.getByText(/^마우스 고정됨/).waitFor();
+  assert.equal(await page.locator("video").evaluate(v => getComputedStyle(v).cursor), "none");
   await host.evaluate(() => { window.ops = []; });
   await page.evaluate(native => {
     const video = document.querySelector("video");
     for (let i = 0; i < 3; i++) {
       if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[1200,2400,i === 2 ? 1 : 0,0]}));
-      else video.dispatchEvent(new MouseEvent("mousemove",{movementX:1200,movementY:2400,bubbles:true}));
+      else (i === 0 ? document : video).dispatchEvent(new MouseEvent("mousemove",{movementX:1200,movementY:2400,bubbles:true}));
     }
     if (!native) video.dispatchEvent(new MouseEvent("mousedown",{buttons:1,bubbles:true}));
     if (native) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[10,-20,3,0]}));
@@ -243,7 +244,17 @@ try {
   assert.deepEqual(chordMotion,[[6,-20,0,-10]]);
   await page.keyboard.down("w");
   await host.waitForFunction(() => window.ops.some(([op,x,flags]) => op === 3 && x === 17 && flags === 1));
-  await page.keyboard.press("Escape");
+  const escape = type => page.locator("video").evaluate((v, type) => {
+    v.dispatchEvent(new KeyboardEvent(type,{code:"Escape",key:"Escape",bubbles:true,cancelable:true}));
+  }, type);
+  await escape("keydown");
+  await escape("keyup");
+  assert.equal(await page.locator(".stage.mouseCaptured").count(),1);
+  await escape("keydown");
+  await page.waitForTimeout(4500);
+  assert.equal(await page.locator(".stage.mouseCaptured").count(),1);
+  await page.locator(".stage.mouseCaptured").waitFor({state:"detached",timeout:2500});
+  await escape("keyup");
   await host.waitForFunction(() => window.ops.at(-1)?.[0] === 5);
   await page.keyboard.up("w");
   await page.waitForFunction(() => !document.pointerLockElement);
@@ -298,11 +309,19 @@ try {
   await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps < 12));
   assert.equal(await host.evaluate(()=>window.qualityUpdates.find(q=>q.mbps < 12).mbps),9,
     "low receive bitrate must not cause a larger cut after packet loss");
+  await page.waitForTimeout(4000);
+  assert.equal(await host.evaluate(()=>window.qualityUpdates.some(q=>q.mbps < 9)),false,
+    "persistent loss on a lightly used path must not repeatedly lower the target");
   await page.evaluate(()=>window.lossFixture="stalled");
   await host.waitForFunction(()=>window.qualityUpdates.some((q,i,a)=>
     i > 0 && q.mbps < 12 && q.refresh === true &&
     JSON.stringify({...q,refresh:false}) === JSON.stringify(a[i-1])
   ),null,{timeout:22000});
+  await page.evaluate(()=>window.lossFixture="healthy");
+  await host.waitForFunction(()=>{
+    const firstCut = window.qualityUpdates.findIndex(q=>q.mbps === 9);
+    return firstCut >= 0 && window.qualityUpdates.slice(firstCut+1).some(q=>q.mbps === 12);
+  },null,{timeout:20000});
   await drawer.getByRole("button",{name:"조작",exact:true}).click();
   await drawer.getByRole("button",{name:"보기 전용",exact:true}).click();
   assert.equal(await drawer.getByRole("button",{name:"바탕 화면",exact:true}).isDisabled(),true);

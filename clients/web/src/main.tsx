@@ -67,7 +67,10 @@ function App() {
   );
   const mouseButtons = useRef(0);
   const nativeMouse = iPadApp || navigator.userAgent.includes("DesklinkAndroid/1.1");
-  const mouseCapture = useRef<{ active: boolean; timer: number } | null>(null);
+  type MouseCaptureRequest = { active: boolean; timer: number; unlockKeyboard?: () => void };
+  const mouseCapture = useRef<MouseCaptureRequest | null>(null);
+  const escapeHold = useRef<number | undefined>(undefined);
+  const [mouseCaptured, setMouseCaptured] = useState(false);
   const [mouseNotice, setMouseNotice] = useState("");
   const pressedKeys = useRef(new Set<string>());
   const lastFrame = useRef(0),
@@ -84,7 +87,8 @@ function App() {
     }
   });
   const directTouch = input.mode === "direct";
-  const captureOptions = directTouch ? { ...options, hideCursor: true } : options;
+  const forceHideCursor = directTouch && !mouseCaptured;
+  const captureOptions = forceHideCursor ? { ...options, hideCursor: true } : options;
   const [code, setCode] = useState(""),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("연결 대기"),
@@ -114,9 +118,13 @@ function App() {
     const request = mouseCapture.current;
     mouseCapture.current = null;
     clearTimeout(request?.timer);
+    clearTimeout(escapeHold.current);
+    escapeHold.current = undefined;
+    request?.unlockKeyboard?.();
     if (nativeMouse && request) location.assign("desklink-app://mouse?value=unlock");
     if (document.pointerLockElement && document.pointerLockElement === video.current)
       document.exitPointerLock();
+    setMouseCaptured(false);
     setMouseNotice("");
     release();
   }
@@ -254,7 +262,7 @@ function App() {
       clearTimeout(timer);
       window.removeEventListener("resize", tune);
     };
-  }, [options, rotated, directTouch]);
+  }, [options, rotated, forceHideCursor]);
   async function connect(target: string, name = "Windows 호스트") {
     if (!video.current || session.current) return;
     setMessage("연결 준비 중");
@@ -356,20 +364,23 @@ function App() {
     action: "move" | "down" | "up",
   ) {
     if (drawer || input.mode === "view") return;
-    if (e.pointerType === "mouse" && (mouseCapture.current?.active || document.pointerLockElement === e.currentTarget))
-      return;
+    if (e.pointerType === "mouse") {
+      if (mouseCapture.current?.active || document.pointerLockElement === e.currentTarget) return;
+      if (mouseCapture.current) {
+        updateMouseButtons(e.buttons);
+        return;
+      }
+    }
     if (input.mode === "pad" && e.pointerType === "mouse") {
       e.preventDefault();
       const v = e.currentTarget;
       if (action === "down") {
         lastInteraction.current = performance.now();
         v.focus();
-        v.setPointerCapture(e.pointerId);
         if (nativeMouse || "requestPointerLock" in v) lockMouse(v);
+        if (!mouseCapture.current) v.setPointerCapture(e.pointerId);
       }
-      if (action === "move" && (e.movementX || e.movementY)) {
-        session.current?.send(6, rotated ? e.movementY : e.movementX, rotated ? -e.movementX : e.movementY);
-      }
+      if (action === "move") moveGameMouse(e.movementX, e.movementY);
       // A chorded second button is delivered as pointermove.
       updateMouseButtons(e.buttons);
       return;
@@ -527,7 +538,7 @@ function App() {
         nativeMouse ? "마우스를 연결하고 앱 화면을 선택한 뒤 다시 시도하세요." :
         "브라우저에서 마우스 고정을 허용해 주세요.");
     };
-    const request = { active: false, timer: window.setTimeout(failed, 2500) };
+    const request: MouseCaptureRequest = { active: false, timer: window.setTimeout(failed, 2500) };
     mouseCapture.current = request;
     if (nativeMouse) {
       location.assign("desklink-app://mouse?value=lock");
@@ -539,19 +550,28 @@ function App() {
         await v.requestPointerLock({ unadjustedMovement: true });
       } catch (error) {
         if (mouseCapture.current !== request) return;
-        if (error instanceof DOMException && error.name === "NotSupportedError") {
+        if (error instanceof TypeError || (error instanceof DOMException && error.name === "NotSupportedError")) {
           try { await v.requestPointerLock(); return; } catch { /* Report the failed lock. */ }
         }
         failed();
       }
     })();
+    // Browsers retain their own emergency exit, including when Escape is reserved here.
+    const keyboard = (navigator as Navigator & {
+      keyboard?: { lock(keys: string[]): Promise<void>; unlock(): void };
+    }).keyboard;
+    if (typeof keyboard?.lock === "function" && typeof keyboard.unlock === "function" && document.fullscreenElement) {
+      request.unlockKeyboard = () => keyboard.unlock();
+      void keyboard.lock(["Escape"]).catch(() => { /* Pointer lock alone is still usable. */ });
+    }
   }
   function confirmMouseCapture() {
     const request = mouseCapture.current;
     if (!request || request.active) return;
     clearTimeout(request.timer);
     request.active = true;
-    setMouseNotice(nativeMouse && !iPadApp ? "마우스 고정됨 · Esc 또는 뒤로 해제" : "마우스 고정됨 · Esc 해제");
+    setMouseCaptured(true);
+    setMouseNotice(nativeMouse && !iPadApp ? "마우스 고정됨 · Esc 5초 또는 뒤로 해제" : "마우스 고정됨 · Esc 5초로 해제");
   }
   const lockIPadCursor = useEffectEvent(() => {
     if (!video.current || document.hidden || drawer || input.mode !== "pad") return;
@@ -560,13 +580,8 @@ function App() {
   });
   useEffect(() => {
     if (!iPadApp || !busy || !firstVideo || drawer || input.mode !== "pad" || message !== "연결됨") return;
-    const lock = () => lockIPadCursor();
-    const timer = window.setTimeout(lock, 0);
-    window.addEventListener("focus", lock);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("focus", lock);
-    };
+    const timer = window.setTimeout(() => lockIPadCursor(), 0);
+    return () => clearTimeout(timer);
   }, [busy, drawer, firstVideo, input.mode, message]);
   function moveGameMouse(dx: number, dy: number) {
     if (!dx && !dy) return;
@@ -581,7 +596,7 @@ function App() {
   });
   const browserMouse = useEffectEvent((event: MouseEvent) => {
     const v = video.current;
-    if (!mouseCapture.current?.active || document.pointerLockElement !== v || event.target !== v) return;
+    if (!mouseCapture.current?.active || !v || document.pointerLockElement !== v) return;
     if (event.type === "mousemove") {
       moveGameMouse(event.movementX, event.movementY);
     } else {
@@ -638,7 +653,14 @@ function App() {
   function keyboard(e: React.KeyboardEvent, down: boolean) {
     if (mouseCapture.current && e.code === "Escape") {
       e.preventDefault();
-      if (down) stopMouseCapture();
+      if (down) {
+        if (!e.repeat && escapeHold.current === undefined) {
+          escapeHold.current = window.setTimeout(stopMouseCapture, 5000);
+        }
+      } else {
+        clearTimeout(escapeHold.current);
+        escapeHold.current = undefined;
+      }
       return;
     }
     if (drawer || input.mode === "view" || !input.keyboard) return;
@@ -693,7 +715,7 @@ function App() {
         </article>} />
         <section
           ref={stage}
-          className={"stage" + (rotated ? " rotated" : "") + (directTouch ? " directTouch" : "")}
+          className={"stage" + (rotated ? " rotated" : "") + (directTouch ? " directTouch" : "") + (mouseCaptured ? " mouseCaptured" : "")}
           hidden={!busy}
           onKeyDown={(e) => {
             if (drawer && e.key === "Escape") {

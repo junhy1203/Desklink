@@ -1,7 +1,7 @@
 import {isIPv4} from 'node:net';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
-import {command,ManagedProcess} from './processes.mjs';
+import {ManagedProcess} from './processes.mjs';
 
 export function validateDesklinkTurn(settings, secret) {
   if (settings == null) return;
@@ -19,14 +19,10 @@ export function desklinkTurnEnvironment(settings, secret) {
   };
 }
 
-export async function prepareDesklinkTurn(release, settings, secret, logDir) {
+export function createDesklinkTurn(release, settings, secret, logDir) {
   validateDesklinkTurn(settings, secret);
   const executable = path.join(release, 'server', 'desklink-turn.exe');
-  if (settings && !existsSync(executable)) throw new Error('Desklink TURN executable is missing');
-  await command('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-    path.join(release, 'scripts', 'desklink-turn-firewall.ps1'), '-Executable', executable,
-    ...(settings ? ['-Bind', settings.bind] : ['-Disable'])], {timeout: 20000});
-  if (!settings) return;
+  if (!existsSync(executable)) throw new Error('Desklink TURN executable is missing');
   return new ManagedProcess('desklink-turn', executable, ['-bind', settings.bind, '-public-ip', settings.publicIP, '-realm', settings.publicIP], {
     cwd: release, env: {DESKLINK_TURN_SECRET: secret}, logDir, redact: [secret], stdinShutdown: false,
   });

@@ -6,8 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $rules = @(
-    @{ Name='MultiServer-Desklink-TURN-UDP'; Protocol='UDP'; LocalPort=@(3478,'49160-49223') },
-    @{ Name='MultiServer-Desklink-TURN-TCP'; Protocol='TCP'; LocalPort=3478 }
+    @{ Name='MultiServer-Desklink-TURN-UDP'; Protocol='UDP'; LocalPort=@('3478','49160-49223') },
+    @{ Name='MultiServer-Desklink-TURN-TCP'; Protocol='TCP'; LocalPort='3478' }
 )
 if (!$Disable) {
     $parsed = $null
