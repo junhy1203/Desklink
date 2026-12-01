@@ -532,7 +532,7 @@ export class Session {
             const queued = buffer > 90 && jitter > 20;
             const severe = loss >= 5 || (buffer > 150 && queued);
             this.badIntervals = loss > 1.5 || queued ? this.badIntervals + 1 : 0;
-            if (loss <= 0.5 && buffer < 60 && jitter < 20) this.stableSince ??= now;
+            if (!stuck && loss <= 0.5 && buffer < 60 && jitter < 20) this.stableSince ??= now;
             else this.stableSince = undefined;
             const floor = Math.min(3, this.options.mbps);
             let next = this.target;
