@@ -54,17 +54,18 @@ func secret(n int) string {
 
 type admission struct {
 	sync.Mutex
-	code, id   string
-	viewer     string
-	accountID  string
-	approved   bool
-	spectators int
-	expires    time.Time
-	decision   chan bool
-	active     bool
-	paused     bool
-	stop       context.CancelFunc
-	opening    chan struct{}
+	code, id     string
+	viewer       string
+	accountID    string
+	approved     bool
+	spectators   int
+	expires      time.Time
+	decision     chan bool
+	active       bool
+	paused       bool
+	stop         context.CancelFunc
+	opening      chan struct{}
+	localProfile *profile
 }
 
 func (a *admission) pair() {
@@ -200,6 +201,13 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("session %s approved", id)
 	defer log.Printf("session %s ended", id)
+	if p := a.localProfile; p != nil {
+		access := requestedAccess(ctx)
+		p.Lock()
+		access.Clipboard = p.preferences.Access.Clipboard
+		p.Unlock()
+		ctx = context.WithValue(ctx, sessionAccessKey{}, access)
+	}
 	if name, err := os.Hostname(); err == nil && name != "" {
 		if err := send(map[string]string{"hostName": name}); err != nil {
 			return
@@ -330,6 +338,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		a.localProfile = p
 		defer p.cancel()
 		log.SetOutput(io.MultiWriter(&p.logs, os.Stderr))
 		log.Print("Desklink Windows 호스트 시작")

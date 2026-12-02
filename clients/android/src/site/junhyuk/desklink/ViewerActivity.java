@@ -303,7 +303,10 @@ public final class ViewerActivity extends Activity {
                         bars();
                     } else if ("session".equals(action)) {
                         connected = "open".equals(uri.getQueryParameter("value"));
-                        if (!connected) clipboardAllowed = null;
+                        if (!connected) {
+                            clipboardAllowed = null;
+                            if (clipboardPrompt != null) clipboardPrompt.dismiss();
+                        }
                         if (!connected && view.hasPointerCapture()) view.releasePointerCapture();
                         if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -393,6 +396,11 @@ public final class ViewerActivity extends Activity {
         viewer.loadUrl(origin.toString());
     }
 
+    private static String clipboardRevision(ClipboardManager clipboard) {
+        ClipDescription description = clipboard.getPrimaryClipDescription();
+        return description == null ? "-" : Long.toString(description.getTimestamp());
+    }
+
     private void handleClipboard(WebView view, WebMessagePort port, String data, boolean allowed) {
         if (data == null || data.length() > 50000) return;
         JSONObject response = new JSONObject();
@@ -405,8 +413,7 @@ public final class ViewerActivity extends Activity {
             Object value = JSONObject.NULL;
             switch (request.getString("action")) {
                 case "revision":
-                    ClipDescription description = clipboard.getPrimaryClipDescription();
-                    value = description == null ? "-" : Long.toString(description.getTimestamp());
+                    value = clipboardRevision(clipboard);
                     break;
                 case "read":
                     ClipData clip = clipboard.getPrimaryClip();
@@ -422,6 +429,7 @@ public final class ViewerActivity extends Activity {
                     String text = request.getString("text");
                     if (text.length() > 8192) throw new IllegalArgumentException();
                     clipboard.setPrimaryClip(ClipData.newPlainText("Desklink", text));
+                    value = clipboardRevision(clipboard);
                     break;
                 default: throw new IllegalArgumentException();
             }

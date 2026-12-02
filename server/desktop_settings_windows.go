@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var hostVersion = "1.0.15"
+var hostVersion = "1.0.16"
 
 const startupKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 

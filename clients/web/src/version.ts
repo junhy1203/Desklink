@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-export const clientVersion = import.meta.env.VITE_DESKLINK_VERSION || "1.0.15";
+export const clientVersion = import.meta.env.VITE_DESKLINK_VERSION || "1.0.16";
 const agent = navigator.userAgent;
 const nativePlatform = agent.includes("DesklinkiPad/") ? "iPadOS" : agent.includes("DesklinkAndroid/") ? "Android" : "";
 const nativeVersion = /(?:^|\s)DesklinkNativeVersion\/(\d+\.\d+\.\d+)(?=\s|$)/.exec(agent)?.[1];

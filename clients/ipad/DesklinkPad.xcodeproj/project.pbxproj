@@ -102,11 +102,11 @@
       buildSettings = {
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 6;
+        CURRENT_PROJECT_VERSION = 7;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = DesklinkPad/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-        MARKETING_VERSION = 1.0.8;
+        MARKETING_VERSION = 1.0.16;
         PRODUCT_BUNDLE_IDENTIFIER = site.junhyuk.desklink.ipad;
         PRODUCT_NAME = Desklink;
         SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -121,11 +121,11 @@
       buildSettings = {
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 6;
+        CURRENT_PROJECT_VERSION = 7;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = DesklinkPad/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
-        MARKETING_VERSION = 1.0.8;
+        MARKETING_VERSION = 1.0.16;
         PRODUCT_BUNDLE_IDENTIFIER = site.junhyuk.desklink.ipad;
         PRODUCT_NAME = Desklink;
         SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

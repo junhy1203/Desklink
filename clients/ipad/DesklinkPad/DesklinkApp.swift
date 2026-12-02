@@ -64,6 +64,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
     private var streaming = false
     private var pendingMouseLock: Date?
     private var directClipboardAllowed: Bool?
+    private weak var clipboardPrompt: UIAlertController?
     private var wantsLock = false
     private var actualLock = false
     private var escapeHold: Task<Void, Never>?
@@ -163,6 +164,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 alert.addAction(UIAlertAction(title: "허용", style: .default) { [weak self] _ in
                     if self?.streaming == true && self?.webView.url == url { self?.directClipboardAllowed = true }
                 })
+                clipboardPrompt = alert
                 present(alert, animated: true)
             }
             reply(nil, "이 직접 연결의 클립보드 접근을 허용해 주세요.")
@@ -184,7 +186,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 return
             }
             clipboard.string = text
-            reply(NSNull(), nil)
+            reply(String(clipboard.changeCount), nil)
         default: reply(nil, "지원되지 않는 클립보드 요청입니다.")
         }
     }
@@ -368,6 +370,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         streaming = active
         if !active {
             directClipboardAllowed = nil
+            clipboardPrompt?.dismiss(animated: false)
+            clipboardPrompt = nil
             pendingMouseLock = nil
             unlock()
         } else if let pendingMouseLock {

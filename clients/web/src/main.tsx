@@ -1255,8 +1255,9 @@ function App() {
                   onChange={(e) => clipboard.setText(e.target.value)}
                 />
                 <div className="shortcutRow">
-                  <button disabled={clipboard.working} onClick={() => void clipboard.transfer(true)}>Windows에서 가져오기</button>
-                  <button disabled={clipboard.working || !clipboard.text} onClick={() => void clipboard.transfer(false)}>Windows로 보내기</button>
+                  <button disabled={clipboard.working} onClick={() => void clipboard.transfer("from-host")}>Windows에서 가져오기</button>
+                  {clipboard.canReadDevice && <button disabled={clipboard.working} onClick={() => void clipboard.transfer("device-to-host")}>이 기기 클립보드 보내기</button>}
+                  <button disabled={clipboard.working || !clipboard.text} onClick={() => void clipboard.transfer("to-host")}>Windows로 보내기</button>
                 </div>
               </details>}
               {clipboard.status && <small role="status">{clipboard.status}</small>}
