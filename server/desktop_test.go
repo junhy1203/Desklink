@@ -90,3 +90,42 @@ func TestQualityLimits(t *testing.T) {
 		t.Fatal("encoder scale or fixed cadence arguments")
 	}
 }
+
+func TestManagerCanRequestUpdateWithActiveConnection(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		name := "idle"
+		if active {
+			name = "active with observer and pending request"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // Exercise manager admission without network or installed files.
+			a := &admission{opening: make(chan struct{}, 16), active: active}
+			if active {
+				a.decision = make(chan bool, 1)
+				a.spectators = 1
+			}
+			p := profile{a: a, ctx: ctx, token: "test-operator"}
+			run := func() *httptest.ResponseRecorder {
+				r := httptest.NewRequest("POST", "http://127.0.0.1:8180/manager", strings.NewReader(`{"action":"update"}`))
+				r.RemoteAddr = "127.0.0.1:55000"
+				r.Header.Set("Origin", "http://127.0.0.1:8180")
+				r.Header.Set("Authorization", "Bearer test-operator")
+				w := httptest.NewRecorder()
+				p.manage(w, r)
+				return w
+			}
+			p.updating = true
+			if res := run(); res.Code != 409 {
+				t.Fatalf("duplicate update HTTP %d: %s", res.Code, res.Body)
+			}
+			p.updating = false
+			if res := run(); res.Code != 200 {
+				t.Fatalf("update HTTP %d: %s", res.Code, res.Body)
+			}
+			if a.active != active || a.paused {
+				t.Fatal("request must leave the session alone while preparing a verified update")
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -63,6 +64,9 @@ func forwardAVC(in io.Reader, out rtpWriter, seq *uint16, started time.Time, rea
 		case 1:
 			ms := binary.BigEndian.Uint32(header[3:7])&0xffffff | uint32(header[7])<<24
 			if first {
+				if len(config) == 0 || data[0]>>4 != 1 {
+					return errors.New("AVC stream must start with parameters and a keyframe")
+				}
 				base = uint32(time.Since(started).Microseconds()*9/100) - ms*90
 			}
 			ts := base + ms*90 // encoder has no B-frames
@@ -117,6 +121,10 @@ func avcParameters(data []byte) ([]byte, error) {
 // RFC 6184 single NAL and FU-A packetization. Keep a stable clock and sequence
 // across live encoder changes, and mark only the final packet of an access unit.
 func sendNALs(data []byte, ts uint32, seq *uint16, out rtpWriter, mark bool) error {
+	return packetizeAVC(data, ts, seq, out, mark, false)
+}
+
+func packetizeAVC(data []byte, ts uint32, seq *uint16, out rtpWriter, mark, annexB bool) error {
 	const mtu = 1188
 	var fragment [mtu]byte
 	pkt := rtp.Packet{Header: rtp.Header{Version: 2, Timestamp: ts}}
@@ -127,18 +135,38 @@ func sendNALs(data []byte, ts uint32, seq *uint16, out rtpWriter, mark bool) err
 		pkt.Payload = payload
 		return out.WriteRTP(&pkt)
 	}
+	if annexB {
+		first := bytes.Index(data, []byte{0, 0, 1})
+		if first < 0 || len(bytes.Trim(data[:first], "\x00")) != 0 || first+3 == len(data) {
+			return errors.New("invalid H.264 start code")
+		}
+		data = data[first+3:]
+	}
 	for len(data) > 0 {
-		if len(data) < 4 {
-			return io.ErrUnexpectedEOF
+		var nal []byte
+		if annexB {
+			next := bytes.Index(data, []byte{0, 0, 1})
+			if next < 0 {
+				nal, data = data, nil
+			} else {
+				nal, data = data[:next], data[next+3:]
+			}
+			nal = bytes.TrimRight(nal, "\x00")
+			if len(nal) == 0 {
+				return errors.New("empty H.264 NAL")
+			}
+		} else {
+			if len(data) < 4 {
+				return io.ErrUnexpectedEOF
+			}
+			n := int(binary.BigEndian.Uint32(data))
+			data = data[4:]
+			if n < 1 || n > len(data) {
+				return errors.New("invalid NAL length")
+			}
+			nal, data = data[:n], data[n:]
 		}
-		n := int(binary.BigEndian.Uint32(data))
-		data = data[4:]
-		if n < 1 || n > len(data) {
-			return errors.New("invalid NAL length")
-		}
-		nal := data[:n]
-		data = data[n:]
-		if n <= mtu {
+		if len(nal) <= mtu {
 			if err := write(nal, len(data) == 0); err != nil {
 				return err
 			}

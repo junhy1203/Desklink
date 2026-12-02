@@ -11,12 +11,12 @@ function savedDock(): Dock {
   return { edge: "right", height: .5 };
 }
 
-export function FloatingControl({ stage, expanded, toggle }: {
+export function FloatingControl({ stage, control, expanded, toggle }: {
   stage: RefObject<HTMLElement | null>;
+  control: RefObject<HTMLButtonElement | null>;
   expanded: boolean;
   toggle: () => void;
 }) {
-  const control = useRef<HTMLButtonElement>(null);
   const dock = useRef(savedDock());
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const suppress = useRef(false);
@@ -33,7 +33,7 @@ export function FloatingControl({ stage, expanded, toggle }: {
     const observer = new ResizeObserver(position);
     observer.observe(screen);
     return () => observer.disconnect();
-  }, [stage]);
+  }, [stage, control]);
 
   function start(event: PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0 || drag.current) return;
@@ -61,7 +61,8 @@ export function FloatingControl({ stage, expanded, toggle }: {
     const gesture = drag.current, screen = stage.current;
     if (!gesture || gesture.id !== event.pointerId || !screen) return;
     drag.current = null;
-    suppress.current = gesture.moved || canceled;
+    const touchTap = event.pointerType !== "mouse" && !gesture.moved && !canceled;
+    suppress.current = gesture.moved || canceled || touchTap;
     if (gesture.moved && !canceled) {
       const rect = screen.getBoundingClientRect();
       dock.current = {
@@ -74,10 +75,11 @@ export function FloatingControl({ stage, expanded, toggle }: {
     event.currentTarget.style.setProperty("--dock-y", `${dock.current.height * 100}%`);
     screen.dataset.dock = dock.current.edge;
     event.stopPropagation();
+    if (touchTap) toggle();
   }
 
   return <button ref={control} type="button" className="menuBall"
-    aria-label="세션 설정" aria-controls="session-tools" aria-expanded={expanded}
+    aria-label="세션 설정" aria-controls="session-tools" aria-expanded={expanded} aria-keyshortcuts="F8"
     onPointerDown={start} onPointerMove={move}
     onPointerUp={event => end(event, false)} onLostPointerCapture={event => end(event, true)}
     onClick={event => {

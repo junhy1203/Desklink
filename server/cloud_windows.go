@@ -60,6 +60,8 @@ type profile struct {
 	status            map[string]string
 	preferences       hostPreferences
 	logs              hostLog
+	updating          bool
+	updateStatus      string
 }
 
 func protect(b []byte, encrypt bool) ([]byte, error) {
@@ -422,8 +424,16 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		p.a.Lock()
 		result = map[string]any{"accounts": rows, "name": p.name, "pending": p.a.decision != nil, "active": p.a.active,
 			"request": p.a.id, "viewer": p.a.viewer, "running": !p.a.paused, "startup": startupEnabled(),
-			"quality": p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion}
+			"quality": p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion,
+			"canUpdate": true, "updating": p.updating, "updateStatus": p.updateStatus}
 		p.a.Unlock()
+	case "update":
+		if p.updating {
+			http.Error(w, "이미 업데이트를 확인 중입니다.", 409)
+			return
+		}
+		p.updating, p.updateStatus = true, "새 버전을 확인하고 있습니다."
+		go p.installUpdate()
 	case "host-start", "host-pause", "host-restart":
 		prefs := p.preferences
 		prefs.Paused = in.Action == "host-pause"

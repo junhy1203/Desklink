@@ -14,7 +14,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const hostVersion = "1.0"
+var hostVersion = "1.0.16"
+
 const startupKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 type hostPreferences struct {

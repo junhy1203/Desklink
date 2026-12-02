@@ -26,6 +26,10 @@
 .stage.directTouch > video {
   cursor: none;
 }
+.stage.mouseCaptured,
+.stage.mouseCaptured * {
+  cursor: none !important;
+}
 .stage.rotated > video, .stage.rotated:fullscreen > video {
   width: 100dvh;
   height: 100vw;
@@ -68,6 +72,7 @@
 }
 .menuBall:active::before { scale: .92; }
 .menuBall[aria-expanded="true"]::before, .menuBall:hover::before { border-color: #75adff; background: #1d3962f0; }
+.menuBall[data-locked-hover]::before { border-color: #a8d0ff; background: #3164a0; }
 .stage[data-dock="left"] .menuBall { right: auto; left: var(--dock-left); }
 .stage .menuBall[data-dragging="true"] {
   cursor: grabbing;

@@ -22,12 +22,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 var ffmpeg = flag.String("ffmpeg", "", "FFmpeg with gfxcapture dup_frames and h264_nvenc (defaults to the pinned build)")
+var captureMode = flag.String("capture-backend", "ffmpeg", "video capture backend: ffmpeg, auto, or native")
 var input = flag.String("input", "build/desk-input.exe", "Windows input helper")
 var web = flag.String("web", "clients/web/dist", "built web assets")
 var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
@@ -52,17 +54,18 @@ func secret(n int) string {
 
 type admission struct {
 	sync.Mutex
-	code, id   string
-	viewer     string
-	accountID  string
-	approved   bool
-	spectators int
-	expires    time.Time
-	decision   chan bool
-	active     bool
-	paused     bool
-	stop       context.CancelFunc
-	opening    chan struct{}
+	code, id     string
+	viewer       string
+	accountID    string
+	approved     bool
+	spectators   int
+	expires      time.Time
+	decision     chan bool
+	active       bool
+	paused       bool
+	stop         context.CancelFunc
+	opening      chan struct{}
+	localProfile *profile
 }
 
 func (a *admission) pair() {
@@ -198,6 +201,13 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("session %s approved", id)
 	defer log.Printf("session %s ended", id)
+	if p := a.localProfile; p != nil {
+		access := requestedAccess(ctx)
+		p.Lock()
+		access.Clipboard = p.preferences.Access.Clipboard
+		p.Unlock()
+		ctx = context.WithValue(ctx, sessionAccessKey{}, access)
+	}
 	if name, err := os.Hostname(); err == nil && name != "" {
 		if err := send(map[string]string{"hostName": name}); err != nil {
 			return
@@ -209,12 +219,30 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "-apply-update" {
+		pid, err := strconv.ParseUint(os.Args[2], 10, 32)
+		if err == nil && pid != 0 {
+			err = runHostUpdateWorker(uint32(pid), os.Args[3], os.Args[4])
+		}
+		if err != nil {
+			dialog("Desklink 업데이트를 완료하지 못했습니다.\n" + err.Error())
+		}
+		return
+	}
 	flag.Parse()
+	switch *captureMode {
+	case "ffmpeg", "auto", "native":
+	default:
+		log.Fatal("-capture-backend must be auto, native, or ffmpeg")
+	}
 	if *startupMaintenance != "" {
 		if err := maintainStartup(*startupMaintenance); err != nil {
 			log.Fatal(err)
 		}
 		return
+	}
+	if err := windows.SetPriorityClass(windows.CurrentProcess(), windows.HIGH_PRIORITY_CLASS); err != nil {
+		log.Printf("host CPU high priority unavailable: %v", err)
 	}
 	if *usbMediaPort < 0 || *usbMediaPort > 65535 {
 		log.Fatal("invalid USB media port")
@@ -310,6 +338,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		a.localProfile = p
 		defer p.cancel()
 		log.SetOutput(io.MultiWriter(&p.logs, os.Stderr))
 		log.Print("Desklink Windows 호스트 시작")

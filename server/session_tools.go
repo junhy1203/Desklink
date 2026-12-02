@@ -234,7 +234,10 @@ func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sess
 				}
 				switch req.Action {
 				case "permissions":
-					encoded, _ := json.Marshal(access)
+					encoded, _ := json.Marshal(struct {
+						sessionAccess
+						HostVersion string `json:"hostVersion"`
+					}{access, hostVersion})
 					result = string(encoded)
 				case "outputs", "select-output", "virtual-count":
 					result, err = displays.tool(ctx, req)
