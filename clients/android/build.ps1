@@ -6,11 +6,20 @@ param(
     [string]$WebDist,
     [string]$SigningKey,
     [string]$KeyAlias = 'desklink',
-    [ValidateRange(1, 2100000000)][int]$VersionCode = 1,
-    [string]$VersionName = '1.0'
+    [ValidateRange(1, 2100000000)][int]$VersionCode,
+    [string]$VersionName
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+if (!$VersionName) { $VersionName = (Get-Content (Join-Path $root 'server/VERSION') -Raw).Trim() }
+if (!$PSBoundParameters.ContainsKey('VersionCode')) {
+    $version = [version]$VersionName
+    $VersionCode = 1L + (($version.Major * 256L + $version.Minor) * 65536L) + $version.Build
+    if ($version.Major -gt 255 -or $version.Minor -gt 255 -or $version.Build -lt 0 -or
+        $version.Build -gt 65535 -or $VersionCode -gt 2100000000) {
+        throw 'Release version is outside APK version-code limits.'
+    }
+}
 $out = Join-Path $root 'build/android'
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
 $work = Join-Path $tempRoot ('desklink-android-' + [guid]::NewGuid().ToString('N'))

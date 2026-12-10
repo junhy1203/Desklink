@@ -5,13 +5,14 @@ param(
     [string]$CaptureExecutable,
     [string]$AndroidApk,
     [switch]$WindowsInstaller,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.3',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [string]$InputExecutable,
     [string]$UpdateSignerExecutable,
     [string]$UpdateSigningKey
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
+if (!$Version) { $Version = (Get-Content (Join-Path $root 'server/VERSION') -Raw).Trim() }
 $stage=Join-Path $root ('build\package-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path "$stage\build","$stage\clients\web",$WebDestination -Force
 if(!$HostExecutable){$HostExecutable=Join-Path $root 'DesklinkHost.exe'}

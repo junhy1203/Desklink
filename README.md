@@ -10,7 +10,11 @@ iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드�
 
 ## GitHub 릴리스
 
-`main`의 검증된 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 설치 파일 워크플로가 Windows MSI, Android APK 및 SHA-256 목록을 같은 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 첨부한다. Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
+`server/VERSION`에서 릴리스 번호를 올린다. 웹과 Windows 호스트, iPad 빌드가 이 값을 읽는다. `main`의 검증된 커밋에 같은 버전으로 `vMAJOR.MINOR.PATCH` 태그를 푸시하면, Windows MSI·Android APK·iPad 무서명 IPA·웹 ZIP이 모두 준비된 뒤 체크섬과 함께 하나의 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 게시된다.
+
+운영 배포에는 같은 릴리스의 웹 ZIP과 Windows 설치·업데이트 파일을 사용한다. 공개 접속기가 배포한 웹 자산 및 Windows 다운로드를 제공하는지 확인하고, iPad 앱의 연결 진단에서 앱·웹·호스트 버전을 대조한다. iPad 무서명 IPA는 설치 전에 서명한다.
+
+Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
 
 ## 이 PC에서 시작
 

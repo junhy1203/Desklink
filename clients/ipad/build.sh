@@ -19,6 +19,9 @@ work="$(cd "$work" && pwd)"
 bundle="${DESKLINK_IPAD_BUNDLE_ID:-site.junhyuk.desklink.ipad}"
 arguments=(-project "$project" -scheme Desklink -derivedDataPath "$work/derived"
   "PRODUCT_BUNDLE_IDENTIFIER=$bundle" "MARKETING_VERSION=$version")
+if [[ -n "${DESKLINK_IPAD_BUILD_NUMBER:-}" ]]; then
+  arguments+=("CURRENT_PROJECT_VERSION=$DESKLINK_IPAD_BUILD_NUMBER")
+fi
 
 case "$mode" in
   simulator)
@@ -71,9 +74,6 @@ case "$mode" in
     if [[ -n "${DESKLINK_IPAD_PROFILE_UUID:-}" ]]; then
       arguments+=(CODE_SIGN_STYLE=Manual "PROVISIONING_PROFILE_SPECIFIER=$DESKLINK_IPAD_PROFILE_UUID"
         "CODE_SIGN_IDENTITY=$DESKLINK_IPAD_CERTIFICATE_HASH")
-    fi
-    if [[ -n "${DESKLINK_IPAD_BUILD_NUMBER:-}" ]]; then
-      arguments+=("CURRENT_PROJECT_VERSION=$DESKLINK_IPAD_BUILD_NUMBER")
     fi
     xcodebuild "${arguments[@]}" -configuration Release -destination 'generic/platform=iOS' \
       -archivePath "$archive" "DEVELOPMENT_TEAM=$DESKLINK_IPAD_TEAM_ID" archive

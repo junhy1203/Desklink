@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,7 +15,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var hostVersion = "1.0.16"
+//go:embed VERSION
+var releaseVersion string
+
+var hostVersion = strings.TrimSpace(releaseVersion)
 
 const startupKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
