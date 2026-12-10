@@ -1,5 +1,7 @@
 const deskOrigin = location.origin === "https://desk.junhyuk.site";
 export const iPadApp = navigator.userAgent.includes("DesklinkiPad/");
+export const iPadViewer = iPadApp || navigator.platform === "iPad" ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const androidApp = deskOrigin && location.pathname.startsWith("/app-android/") &&
   navigator.userAgent.includes("DesklinkAndroid/");
 export const onlineApp = deskOrigin || location.pathname.startsWith("/desklink/");
@@ -132,6 +134,8 @@ export type Options = {
   adaptive: boolean;
   preset: number;
   hideCursor: boolean;
+  preferHEVC: boolean;
+  preferAV1: boolean;
 };
 export const defaults: Options = {
   resolution: "auto",
@@ -140,7 +144,41 @@ export const defaults: Options = {
   adaptive: true,
   preset: 2,
   hideCursor: false,
+  preferHEVC: true,
+  preferAV1: false,
 };
+export const maxBitrateMbps = 500;
+export const fullQualityProfile = {
+  resolution: "native", fps: 60, mbps: maxBitrateMbps, preset: 3, adaptive: true,
+} satisfies Partial<Options>;
+const qualityOptionsKey = "desklink.quality";
+
+export function loadQualityOptions(): Options {
+  let options = defaults;
+  let legacy = false;
+  try {
+    const { version, ...saved } = JSON.parse(localStorage.getItem(qualityOptionsKey) || "{}");
+    options = { ...defaults, ...saved };
+    legacy = version === undefined;
+  } catch {
+    // Start with default quality when storage is unavailable.
+  }
+  if (iPadViewer && options.resolution === defaults.resolution && options.fps === defaults.fps &&
+      options.mbps === defaults.mbps && options.preset === defaults.preset && options.adaptive === defaults.adaptive) {
+    return { ...options, ...fullQualityProfile };
+  }
+  // Restore the full-quality preset for iPads that saved its old ceiling.
+  if (iPadViewer && legacy && options.mbps === 36 && options.resolution === fullQualityProfile.resolution &&
+      options.fps === fullQualityProfile.fps && options.preset === fullQualityProfile.preset && options.adaptive) {
+    return { ...options, mbps: maxBitrateMbps };
+  }
+  return options;
+}
+
+export function saveQualityOptions(options: Options) {
+  localStorage.setItem(qualityOptionsKey, JSON.stringify({ ...options, version: 1 }));
+}
+
 export function settings(o: Options, surface?: Pick<HTMLVideoElement, "clientWidth" | "clientHeight">) {
   let width = 0,
     height = 0;

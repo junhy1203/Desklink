@@ -38,6 +38,15 @@ private final class ClipboardMessages: NSObject, WKScriptMessageHandlerWithReply
 }
 
 @MainActor
+private final class ControlMessages: NSObject, WKScriptMessageHandler {
+    weak var browser: DesklinkBrowser?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        browser?.handleControl(message)
+    }
+}
+
+@MainActor
 private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate,
     ASWebAuthenticationPresentationContextProviding {
     private let home: URL = {
@@ -53,11 +62,15 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
     private var directOrigin: DesklinkOrigin?
     private var authentication: ASWebAuthenticationSession?
     private var streaming = false
+    private var pendingMouseLock: Date?
     private var directClipboardAllowed: Bool?
+    private weak var clipboardPrompt: UIAlertController?
     private var wantsLock = false
     private var actualLock = false
+    private var escapePressed = false
+    private weak var escapeButton: GCControllerButtonInput?
     private weak var mouse: GCMouseInput?
-    private var displayLink: CADisplayLink?
+    private var motionFlush: DispatchWorkItem?
     private var dx: Float = 0
     private var dy: Float = 0
     private var buttons = 0
@@ -69,13 +82,17 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
 
     override func loadView() {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "DesklinkiPad/1.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        config.applicationNameForUserAgent = "DesklinkiPad/1.0 DesklinkNativeVersion/\(version)"
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         let clipboard = ClipboardMessages()
         clipboard.browser = self
         config.userContentController.addScriptMessageHandler(clipboard, contentWorld: .page, name: "desklinkClipboard")
+        let controls = ControlMessages()
+        controls.browser = self
+        config.userContentController.add(controls, contentWorld: .page, name: "desklinkControl")
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -90,6 +107,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         center.addObserver(self, selector: #selector(mouseStateChanged), name: UIPointerLockState.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCMouseDidConnect, object: nil)
         center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCMouseDidDisconnect, object: nil)
+        center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCKeyboardDidConnect, object: nil)
+        center.addObserver(self, selector: #selector(mouseStateChanged), name: .GCKeyboardDidDisconnect, object: nil)
         center.addObserver(self, selector: #selector(resignActive), name: UIApplication.willResignActiveNotification, object: nil)
         Task {
             await migrateLogin()
@@ -115,6 +134,19 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         return allows(url)
     }
 
+    fileprivate func handleControl(_ message: WKScriptMessage) {
+        guard message.webView === webView, currentFrame(message.frameInfo),
+              let command = message.body as? [String: String], let action = command["action"],
+              let value = command["value"] else { return }
+        switch (action, value) {
+        case ("session", "open"): setStreaming(true)
+        case ("session", "closed"): setStreaming(false)
+        case ("mouse", "lock"): requestMouseLock()
+        case ("mouse", "unlock"): pendingMouseLock = nil; unlock()
+        default: break
+        }
+    }
+
     fileprivate func handleClipboard(_ message: WKScriptMessage, reply: (Any?, String?) -> Void) {
         guard streaming, message.webView === webView, currentFrame(message.frameInfo),
               view.window?.windowScene?.activationState == .foregroundActive,
@@ -132,6 +164,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 alert.addAction(UIAlertAction(title: "허용", style: .default) { [weak self] _ in
                     if self?.streaming == true && self?.webView.url == url { self?.directClipboardAllowed = true }
                 })
+                clipboardPrompt = alert
                 present(alert, animated: true)
             }
             reply(nil, "이 직접 연결의 클립보드 접근을 허용해 주세요.")
@@ -153,7 +186,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 return
             }
             clipboard.string = text
-            reply(NSNull(), nil)
+            reply(String(clipboard.changeCount), nil)
         default: reply(nil, "지원되지 않는 클립보드 요청입니다.")
         }
     }
@@ -301,11 +334,29 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             load(destination)
         case ("session", "value", "open"): setStreaming(true)
         case ("session", "value", "closed"): setStreaming(false)
-        case ("mouse", "value", "lock") where streaming:
-            setMouseLockPreference(true)
-            mouseStateChanged()
-        case ("mouse", "value", "unlock"): unlock()
+        case ("mouse", "value", "lock"):
+            requestMouseLock()
+        case ("mouse", "value", "unlock"):
+            pendingMouseLock = nil
+            unlock()
         default: break
+        }
+    }
+
+    private func requestMouseLock() {
+        guard streaming else {
+            pendingMouseLock = Date().addingTimeInterval(2)
+            return
+        }
+        setMouseLockPreference(true)
+        setNeedsUpdateOfPrefersPointerLocked()
+        mouseStateChanged()
+        if actualLock {
+            dispatch("desklink:mouse-lock", true)
+        } else {
+            let reason = view.window?.windowScene?.activationState != .foregroundActive ? "inactive" :
+                (connectedMouse() == nil ? "mouse" : "scene")
+            dispatch("desklink:mouse-status", reason)
         }
     }
 
@@ -319,7 +370,15 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         streaming = active
         if !active {
             directClipboardAllowed = nil
+            clipboardPrompt?.dismiss(animated: false)
+            clipboardPrompt = nil
+            pendingMouseLock = nil
             unlock()
+        } else if let pendingMouseLock {
+            self.pendingMouseLock = nil
+            if pendingMouseLock >= Date() {
+                requestMouseLock()
+            }
         }
         UIApplication.shared.isIdleTimerDisabled = active && UIApplication.shared.applicationState == .active
         setNeedsStatusBarAppearanceUpdate()
@@ -337,28 +396,79 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
     }
 
     private func setMouseLockPreference(_ value: Bool) {
+        if !value { setEscapePressed(false, legacyTap: false) }
         guard wantsLock != value else { return }
         wantsLock = value
         setNeedsUpdateOfPrefersPointerLocked()
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     }
 
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if wantsLock && presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
-            unlock()
-        } else if streaming && presses.contains(where: {
-            $0.key?.keyCode == .keyboardCapsLock || $0.key?.keyCode == .keyboardHangul
-        }) {
-            dispatch("desklink:hangul", true)
-            if !actualLock { super.pressesBegan(presses, with: event) }
-        } else {
-            super.pressesBegan(presses, with: event)
+    private func setEscapePressed(_ down: Bool, legacyTap: Bool = true) {
+        guard escapePressed != down else { return }
+        escapePressed = down
+        guard let url = webView.url, allows(url) else { return }
+        let fallback = !down && legacyTap
+        webView.evaluateJavaScript("""
+            if (window.dispatchEvent(new CustomEvent('desklink:escape-key', {detail: \(down), cancelable: true})) && \(fallback)) {
+                window.dispatchEvent(new Event('desklink:escape'));
+            }
+            """)
+    }
+
+    private func updateEscapeButton(locked: Bool) {
+        let keyboard = locked ? GCKeyboard.coalesced : nil
+        let button = keyboard?.keyboardInput?.button(forKeyCode: .escape)
+        if escapeButton === button { return }
+        escapeButton?.pressedChangedHandler = nil
+        escapeButton = button
+        setEscapePressed(false, legacyTap: false)
+        keyboard?.handlerQueue = .main
+        button?.pressedChangedHandler = { [weak self] input, _, pressed in
+            guard let self, self.escapeButton === input, self.actualLock else { return }
+            self.setEscapePressed(pressed)
         }
     }
 
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var forwarded = presses
+        if actualLock && presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
+            forwarded = Set(presses.filter { $0.key?.keyCode != .keyboardEscape })
+            setEscapePressed(true)
+        }
+        guard !forwarded.isEmpty else { return }
+        if streaming && forwarded.contains(where: {
+            $0.key?.keyCode == .keyboardCapsLock || $0.key?.keyCode == .keyboardHangul
+        }) {
+            dispatch("desklink:hangul", true)
+            if !actualLock { super.pressesBegan(forwarded, with: event) }
+        } else {
+            super.pressesBegan(forwarded, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let forwarded = finishEscapePress(presses, forward: true)
+        if !forwarded.isEmpty { super.pressesEnded(forwarded, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let forwarded = finishEscapePress(presses, forward: false)
+        if !forwarded.isEmpty { super.pressesCancelled(forwarded, with: event) }
+    }
+
+    private func finishEscapePress(_ presses: Set<UIPress>, forward: Bool) -> Set<UIPress> {
+        guard actualLock, presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) else { return presses }
+        setEscapePressed(false, legacyTap: forward)
+        return Set(presses.filter { $0.key?.keyCode != .keyboardEscape })
+    }
+
+    private func connectedMouse() -> GCMouse? {
+        if let current = GCMouse.current, current.mouseInput != nil { return current }
+        return GCMouse.mice().first(where: { $0.mouseInput != nil })
+    }
+
     @objc private func mouseStateChanged() {
-        let devices = wantsLock ? GCMouse.mice() : []
-        let device = devices.first(where: { $0 === GCMouse.current }) ?? devices.first
+        let device = wantsLock ? connectedMouse() : nil
         let next = device?.mouseInput
         let locked = next != nil && view.window?.windowScene?.pointerLockState?.isLocked == true
         if actualLock != locked {
@@ -366,9 +476,9 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             dispatch("desklink:mouse-lock", locked)
             if !locked {
                 setMouseLockPreference(false)
-                dispatch("desklink:mouse", NSNull())
             }
         }
+        updateEscapeButton(locked: locked)
         let capturedInput = locked ? next : nil
         if capturedInput === mouse { return }
         if locked && buttons != 0 { dispatch("desklink:mouse", [0, 0, 0, 0]) }
@@ -377,8 +487,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         mouse?.leftButton.pressedChangedHandler = nil
         mouse?.rightButton?.pressedChangedHandler = nil
         mouse?.middleButton?.pressedChangedHandler = nil
-        displayLink?.invalidate()
-        displayLink = nil
+        motionFlush?.cancel()
+        motionFlush = nil
         mouse = capturedInput
         dx = 0; dy = 0; buttons = 0
         guard let next = capturedInput else { return }
@@ -387,6 +497,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             guard let self, self.mouse === source, x.isFinite, y.isFinite else { return }
             self.dx += x
             self.dy -= y
+            self.scheduleMotion()
         }
         next.scroll.valueChangedHandler = { [weak self, weak next] _, _, y in
             guard let self, let next, self.mouse === next, y.isFinite else { return }
@@ -401,21 +512,29 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                 self.sendMouse(wheel: 0)
             }
         }
-        let link = CADisplayLink(target: self, selector: #selector(flushMotion))
-        link.preferredFramesPerSecond = view.window?.screen.maximumFramesPerSecond ?? 60
-        link.add(to: .main, forMode: .common)
-        displayLink = link
     }
 
-    @objc private func flushMotion() {
-        if abs(dx) >= 1 || abs(dy) >= 1 { sendMouse(wheel: 0) }
+    private func scheduleMotion() {
+        guard motionFlush == nil, abs(dx) >= 1 || abs(dy) >= 1 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.motionFlush = nil
+            self.sendMouse(wheel: 0)
+        }
+        motionFlush = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4), execute: work)
     }
 
     private func sendMouse(wheel: Int) {
         guard actualLock else { return }
-        let x = Int(max(-2048, min(2048, dx)))
-        let y = Int(max(-2048, min(2048, dy)))
-        dx -= Float(x); dy -= Float(y)
+        motionFlush?.cancel()
+        motionFlush = nil
+        // The web client splits large deltas into Windows-sized reports.
+        // Send all pending motion with the edge so it cannot trail the click.
+        let x = Int(max(-32768, min(32768, dx)))
+        let y = Int(max(-32768, min(32768, dy)))
+        dx = abs(dx) > 32768 ? 0 : dx - Float(x)
+        dy = abs(dy) > 32768 ? 0 : dy - Float(y)
         dispatch("desklink:mouse", [x, y, buttons, wheel])
     }
 }

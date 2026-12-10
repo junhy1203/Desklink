@@ -18,7 +18,9 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/windows"
 )
 
 type controls struct {
@@ -214,7 +216,13 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 		}()
 	}
-	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "desktop", "desklink")
+	codec := webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}
+	if *captureMode != "native" {
+		if preferred := preferredVideoCodec(req.SDP, hostSupportsAV1, hostSupportsHEVC); preferred != webrtc.MimeTypeH264 {
+			codec = webrtc.RTPCodecCapability{MimeType: preferred, ClockRate: 90000}
+		}
+	}
+	track, err := webrtc.NewTrackLocalStaticRTP(codec, "desktop", "desklink")
 	if err != nil {
 		return err
 	}
@@ -222,11 +230,21 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err != nil {
 		return err
 	}
+	keyframes := make(chan struct{}, 1)
 	go func() {
-		buf := make([]byte, 1500)
 		for {
-			if _, _, err := sender.Read(buf); err != nil {
+			feedback, _, err := sender.ReadRTCP()
+			if err != nil {
 				return
+			}
+			for _, packet := range feedback {
+				switch packet.(type) {
+				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+					select {
+					case keyframes <- struct{}{}:
+					default:
+					}
+				}
 			}
 		}
 	}()
@@ -270,6 +288,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			}
 			if state == "touch-injected" || state == "touch-error" || state == "pen-injected" ||
 				state == "pen-error" || state == "display-invalid" || state == "display-ready" || state == "mouse-error" ||
+				state == "input-elevation-required" ||
 				state == "ime-korean" || state == "ime-english" || state == "ime-toggled" || state == "ime-error" {
 				controlMu.Lock()
 				if feedback != nil {
@@ -376,26 +395,45 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err = send(map[string]any{"answer": pc.LocalDescription()}); err != nil {
 		return err
 	}
-	return sendVideo(ctx, track, displays, q, updates, ready)
+	return sendVideo(ctx, track, displays, q, updates, ready, keyframes, cloud != nil, codec.MimeType)
 }
-func capture(ctx context.Context, track rtpWriter, started time.Time, displays *sessionDisplays, q Quality, ready chan<- time.Time) error {
+func captureCommand(ctx context.Context, cmd *exec.Cmd, keyframes <-chan struct{}, read func(io.Reader) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	output, revision, err := displays.captureOutput(ctx)
-	if err != nil {
-		return err
-	}
 	// The encoder's job owns the complete process tree. Let it handle
 	// cancellation once instead of racing it against Cmd.Cancel.
-	cmd := exec.Command(*ffmpeg, q.args(display{output.handle, output.Width, output.Height})...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.HIGH_PRIORITY_CLASS}
 	cmd.Stderr = log.Writer()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
+	defer pipe.Close()
+	var control io.WriteCloser
+	if keyframes != nil {
+		control, err = cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		defer control.Close()
+	}
 	if err = cmd.Start(); err != nil {
 		return err
+	}
+	go prioritizeCapture(ctx, cmd.Process.Pid)
+	if control != nil {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-keyframes:
+					if _, err := io.WriteString(control, "I"); err != nil {
+						return
+					}
+				}
+			}
+		}()
 	}
 	job, err := ownEncoder(cmd.Process.Pid)
 	if err != nil {
@@ -413,11 +451,7 @@ func capture(ctx context.Context, track rtpWriter, started time.Time, displays *
 		_ = pipe.Close()
 		close(encoderStopped)
 	}()
-	var sequence uint16
-	err = forwardAVC(pipe, track, &sequence, started, func() {
-		ready <- time.Now()
-		displays.activate(revision, output.handle)
-	})
+	err = read(pipe)
 	stop()
 	<-encoderStopped
 	if waitErr := cmd.Wait(); waitErr != nil && err == io.EOF {

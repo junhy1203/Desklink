@@ -51,6 +51,7 @@ jobs:
         run: |
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:VITE_DESKLINK_VERSION = $env:DESKLINK_VERSION
           npm run build
       - name: Build and test the Windows host
         run: |
@@ -59,10 +60,11 @@ jobs:
           cmake --build build/native --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item build/native/Release/desk-input.exe build/desk-input.exe
+          Copy-Item build/native/Release/desk-capture.exe build/desk-capture.exe
           Set-Location server
           go test ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go build -trimpath -ldflags "-H=windowsgui" -o ../build/DesklinkHost-release.exe .
+          go build -trimpath -ldflags "-H=windowsgui -X main.hostVersion=$env:DESKLINK_VERSION" -o ../build/DesklinkHost-release.exe .
       - name: Package the Windows MSI
         run: ./infrastructure/package.ps1 -WebDestination build/release-site -HostExecutable build/DesklinkHost-release.exe -WindowsInstaller -Version $env:DESKLINK_VERSION
       - name: Build and verify the signed Android APK

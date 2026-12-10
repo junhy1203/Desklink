@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { cloud, identity, iPadApp, login, onlineApp, service, type Device } from "./cloud";
 import { Icon, Logo, ThemeSetting, useTheme } from "./design";
 import "./dashboard.css";
+import { clientVersionLabel } from "./version";
 
 const navigation = [
   ["devices", "내 컴퓨터", "computer"],
@@ -325,6 +326,7 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
           <button className="deskButton deskHelpLink" onClick={() => setPage("help")}>도움말</button>
         </div> : page === "help" ? <div className="deskCard">
           <h2>Windows 호스트에 연결하기</h2>
+          <p>{clientVersionLabel}</p>
           <p>연결할 컴퓨터에서 Desklink 호스트를 열고 Google 계정으로 등록하세요. 같은 계정으로 로그인한 뒤 온라인 컴퓨터를 선택하세요.</p>
           <a href={windowsDownload} download>Windows 호스트 다운로드</a>
           {nativeAndroid && <p><a href={service}>브라우저에서 내 컴퓨터 열기</a></p>}

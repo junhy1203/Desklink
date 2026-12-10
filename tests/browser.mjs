@@ -10,6 +10,8 @@ const host = spawn(
   [
     "-listen",
     "127.0.0.1:0",
+    ...(process.env.DESK_CAPTURE_BACKEND ? ["-capture-backend", process.env.DESK_CAPTURE_BACKEND] : []),
+    ...(process.env.DESK_INPUT ? ["-input", process.env.DESK_INPUT] : []),
     ...(process.env.DESK_FFMPEG ? ["-ffmpeg", process.env.DESK_FFMPEG] : []),
   ],
   { cwd: root, windowsHide: true },

@@ -8,6 +8,7 @@
 #define NOMINMAX
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -252,7 +253,43 @@ public:
     }
   }
 };
-static bool emit(INPUT in) { return SendInput(1, &in, sizeof(in)) == 1; }
+static DWORD integrityLevel(HANDLE process) {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return 0;
+  alignas(TOKEN_MANDATORY_LABEL) std::array<unsigned char, 256> buffer{};
+  DWORD size = 0, level = 0;
+  if (GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), static_cast<DWORD>(buffer.size()), &size)) {
+    const auto sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL *>(buffer.data())->Label.Sid;
+    if (IsValidSid(sid) && *GetSidSubAuthorityCount(sid) > 0)
+      level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+  }
+  CloseHandle(token);
+  return level;
+}
+
+static void reportBlockedInput() {
+  static std::atomic<ULONGLONG> lastReport{0};
+  const auto now = GetTickCount64();
+  auto previous = lastReport.load();
+  if (now - previous < 4000 || !lastReport.compare_exchange_strong(previous, now)) return;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+  HANDLE foreground = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+  if (!foreground) return;
+  const auto target = integrityLevel(foreground);
+  CloseHandle(foreground);
+  static const auto self = integrityLevel(GetCurrentProcess());
+  if (self && target > self) {
+    puts("input-elevation-required");
+    fflush(stdout);
+  }
+}
+
+static bool emit(INPUT in) {
+  if (SendInput(1, &in, sizeof(in)) == 1) return true;
+  reportBlockedInput();
+  return false;
+}
 
 static void toggleHangul() {
   INPUT keys[2]{};
@@ -261,6 +298,7 @@ static void toggleHangul() {
   keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
   const auto sent = SendInput(2, keys, sizeof(INPUT));
   if (sent != 2) {
+    reportBlockedInput();
     if (sent == 1) emit(keys[1]);
     puts("ime-error");
   } else {
@@ -362,6 +400,7 @@ int main(int argc, char **argv) {
   Pen pen;
   bool penConfirmed = false;
   bool lockAtEnd = false;
+  bool pendingRelease = false;
   const DWORD down[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
                         MOUSEEVENTF_RIGHTDOWN};
   const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
@@ -369,12 +408,17 @@ int main(int argc, char **argv) {
   auto release = [&] {
     pen.release();
     touch.release();
+    pendingRelease = false;
     for (unsigned i = 0; i < keys.size(); ++i)
-      if (keys[i] && key(i, false))
-        keys[i] = false;
+      if (keys[i]) {
+        keys[i] = !key(i, false);
+        pendingRelease |= keys[i];
+      }
     for (unsigned i = 0; i < buttons.size(); ++i)
-      if (buttons[i] && mouse(up[i]))
-        buttons[i] = false;
+      if (buttons[i]) {
+        buttons[i] = !mouse(up[i]);
+        pendingRelease |= buttons[i];
+      }
   };
   Event e{};
   uint32_t position = 0;
@@ -382,13 +426,18 @@ int main(int argc, char **argv) {
   monitorWatch.select(monitor);
   bool mouseFailed = false;
   const auto reportMouse = [&](bool ok) {
-    if (!ok && !mouseFailed) { puts("mouse-error"); fflush(stdout); }
+    if (!ok && !mouseFailed) {
+      puts("mouse-error"); fflush(stdout);
+      release();
+    }
     mouseFailed = !ok;
     return ok;
   };
   while (fread(&e, 1, sizeof(e), stdin) == sizeof(e)) {
     if (e.version != 1)
       break;
+    // Retry releases blocked by the previous foreground app before accepting new inputs.
+    if (pendingRelease) release();
     if (e.op == 12) {
       release();
       const uint64_t handle = uint32_t(e.x) | (uint64_t(uint32_t(e.y)) << 32);
