@@ -343,7 +343,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             }
             """,
             arguments: ["insets": ["top": insets.top, "right": insets.right, "bottom": insets.bottom, "left": insets.left]],
-            in: nil, contentWorld: .page, completionHandler: nil)
+            in: nil, in: .page, completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
