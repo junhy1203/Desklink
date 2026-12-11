@@ -1,102 +1,41 @@
+import { DockDetails, ScrubField, Segments, SlidingToggle } from "./dock-ui";
+
 export type InputOptions = {
-  mode: "direct" | "pad" | "view";
-  keyboard: boolean;
+  mode: "auto" | "direct" | "game" | "view";
   reverse: boolean;
   sensitivity: number;
   layout: "physical" | "local";
-  shortcut: {
-    key: string;
-    ctrl: boolean;
-    alt: boolean;
-    shift: boolean;
-    win: boolean;
-  };
 };
 export const inputDefaults: InputOptions = {
-  mode: "direct",
-  keyboard: true,
+  mode: "auto",
   reverse: false,
   sensitivity: 1.25,
   layout: "physical",
-  shortcut: { key: "KeyD", ctrl: false, alt: false, shift: false, win: true },
 };
 export function InputPanel({
   value,
   change,
+  cursorVisible,
+  cursorLabel,
+  cursorLocked,
+  changeCursor,
 }: {
   value: InputOptions;
   change: (o: InputOptions) => void;
+  cursorVisible: boolean;
+  cursorLabel: string;
+  cursorLocked: boolean;
+  changeCursor: (visible: boolean) => void;
 }) {
-  return (
-    <details className="settings inputSettings">
-      <summary>입력 설정</summary>
-      <div className="settingsGrid">
-        <label>
-          포인터 모드
-          <select
-            value={value.mode}
-            onChange={(e) =>
-              change({ ...value, mode: e.target.value as InputOptions["mode"] })
-            }
-          >
-            <option value="direct">Windows 터치 · 손가락, 펜, 왼쪽 클릭</option>
-            <option value="pad">마우스 커서 · 터치패드</option>
-            <option value="view">보기 전용</option>
-          </select>
-        </label>
-        {value.mode === "pad" && (
-          <>
-            <label>
-              포인터 감도 · {value.sensitivity}×
-              <input
-                type="range"
-                min=".5"
-                max="3"
-                step=".25"
-                value={value.sensitivity}
-                onChange={(e) =>
-                  change({ ...value, sensitivity: Number(e.target.value) })
-                }
-              />
-            </label>
-            <p>손가락으로 포인터를 이동하고 한 번 탭해 클릭하세요.</p>
-          </>
-        )}
-        <label className="switch">
-          <input
-            type="checkbox"
-            disabled={value.mode === "view"}
-            checked={value.keyboard}
-            onChange={(e) => change({ ...value, keyboard: e.target.checked })}
-          />
-          키보드 입력 전달
-        </label>
-        <label>
-          키보드 레이아웃
-          <select
-            value={value.layout}
-            disabled={!value.keyboard || value.mode === "view"}
-            onChange={(e) =>
-              change({
-                ...value,
-                layout: e.target.value as InputOptions["layout"],
-              })
-            }
-          >
-            <option value="physical">호스트 자판 · 물리 키</option>
-            <option value="local">수신 기기 자판 · 문자</option>
-          </select>
-        </label>
-        <label className="switch">
-          <input
-            type="checkbox"
-            disabled={value.mode === "view"}
-            checked={value.reverse}
-            onChange={(e) => change({ ...value, reverse: e.target.checked })}
-          />
-          휠 방향 반전
-        </label>
-      </div>
-    </details>
-  );
+  return <>
+    <Segments label="포인터 모드" value={value.mode} options={[["auto","Auto"],["direct","터치"],["game","게임"],["view","보기 전용"]]} change={mode => change({...value,mode})}/>
+    <SlidingToggle label={cursorLabel} checked={cursorVisible} disabled={cursorLocked} change={changeCursor}/>
+    {value.mode === "game" && <ScrubField label="터치 시점 감도" unit="%" value={Math.round(value.sensitivity * 100)} min={50} max={300} step={5}
+      change={percent => change({...value,sensitivity:percent / 100})}/>}
+    <DockDetails title="고급 입력 설정" iconOnly>
+      <div inert={value.mode === "view"}><Segments label="키보드 레이아웃" value={value.layout}
+        options={[["physical","물리 키"],["local","문자 입력"]]} change={layout => change({...value,layout})}/></div>
+      <SlidingToggle label="휠 방향 반전" disabled={value.mode === "view"} checked={value.reverse} change={reverse => change({...value, reverse})}/>
+    </DockDetails>
+  </>;
 }

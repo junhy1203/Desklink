@@ -1,0 +1,86 @@
+.toggleRow, .rangeHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.toggleRow { min-height:48px; font-size:14px; }
+.toggleRow > label { flex:1; font-weight:550; }
+.toggleRow small { display:block; color:var(--muted); font-size:12px; font-weight:400; }
+.toggleRow .switchHit { border:0; padding:0; width:50px; height:44px; min-height:44px; background:transparent; touch-action:none; box-shadow:none; flex:none; }
+.switchTrack { display:block; position:relative; width:46px; height:25px; margin:auto; border-radius:20px; background:var(--muted); }
+[aria-checked="true"] > .switchTrack { background:var(--dock-accent,var(--accent)); }
+.switchTrack i, .rangeLens { position:absolute; display:block; width:21px; height:21px; border-radius:50%; isolation:isolate; background:#fafcfd; border:1px solid #0003; box-shadow:0 1px 2px #0003; }
+.switchTrack i { left:2px; top:2px; transform:translateX(calc(var(--progress)*21px)); transition:transform 180ms ease-in-out; }
+[data-sliding] .switchTrack i { transition:none; }
+.dockNumbers { grid-template-columns:1fr; gap:10px; }
+.rangeRow { min-width:0; padding:4px 0; }
+.rangeHeading { font-size:14px; font-weight:550; }
+.rangeHeading > span { display:flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; }
+.rangeCounter {display:inline-flex;line-height:1.4}
+.rangeDigit {display:block;width:1ch;height:1.4em;overflow:hidden}
+.rangeDigit[data-visible="false"] {opacity:0}
+.rangeDigit>span {display:block;text-align:center;white-space:pre;transform:translateY(calc(var(--range-digit,10) * -2.5%))}
+@media(prefers-reduced-motion:no-preference){.rangeDigit {transition:opacity 155ms ease-in-out}}
+.rangeHeading small, .rangeLimits { color:var(--muted); font-size:12px; }
+.rangeTrack { position:relative; height:36px; }
+.rangeTrack input[type="range"] { cursor:pointer; touch-action:pan-y; position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; }
+.rangeRail { position:absolute; inset:calc(50% - 2px) 11px auto; height:4px; background:var(--line); border-radius:4px; }
+.rangeRail > i { display:block; width:calc(var(--ratio)*100%); height:100%; background:var(--dock-accent,var(--accent)); border-radius:inherit; }
+.rangeLens { left:calc(var(--ratio)*100%); top:50%; transform:translate(-50%,-50%); pointer-events:none; }
+.rangeLimits { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums; }
+.dockSegments::before { display:none; }
+.choiceIndicator { position:absolute; top:3px; bottom:3px; left:2px; width:calc((100% - 4px)/var(--segments)); transform:translateX(calc(var(--selected)*100%)); background:var(--card); border:1px solid var(--line); border-radius:7px; isolation:isolate; transition:transform 180ms ease-in-out; pointer-events:none; }
+.dockSegments { background:var(--surface); }
+.dockSegments[data-dragging] .choiceIndicator { transition:none; }
+
+.glassSegments {display:flex;width:100%;max-width:480px;background:var(--surface);padding:3px;gap:2px}
+.glassSegments button {flex:1;min-width:0;min-height:41px;padding-inline:5px;font-size:14px;color:var(--muted);border:0;background:transparent;white-space:normal;overflow-wrap:anywhere}
+.glassSegments button:hover {background:transparent}
+.glassSegments button[aria-checked="true"],.glassSegments button:has([data-glass-highlight]) {color:var(--ink)}
+.glassSegments [data-glass-highlight] {background:var(--card);box-shadow:0 1px 3px #0002}
+.glassRange {max-inline-size:480px;padding-inline:22px}
+.glassRange>div>div:first-child:has(label) {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.glassRangeShell {position:relative;min-height:25px}
+.glassRangeBacking {position:absolute;inset:0;height:auto;pointer-events:none}
+.glassRangeBacking .rangeRail {inset:calc(50% - 4px) 22px auto;height:8px}
+.glassRangeBacking .rangeLens {width:33px;height:17px;left:clamp(16.5px,calc(var(--ratio)*100%),calc(100% - 16.5px));border-radius:999px}
+.glassRange canvas {opacity:0}
+.glassRange canvas[width] {opacity:1}
+.glassRangeShell:has(canvas[width]) .glassRangeBacking {opacity:0}
+@media(prefers-reduced-motion:no-preference){.glassRange canvas,.glassRangeBacking{transition:opacity 220ms ease-in-out}}
+.rangeRow {max-width:480px}
+.glassSwitch>div {display:flex;width:100%;justify-content:space-between;gap:10px}
+.dockPage .glassSwitch>div {padding-inline-end:10px}
+.glassSwitch>div>label {flex:1;min-width:0}
+.glassSwitch>div>label span:first-child {font-size:14px;color:var(--ink)}
+.glassSwitch>div>label span+span {font-size:13px;color:var(--muted)}
+.glassSwitch button[role="switch"] {padding:0;border:0;background:transparent;min-height:22px}
+.glassSwitch button[role="switch"]::before {content:"";position:absolute;inset:-11px 0}
+
+.dockChoice {min-inline-size:0;border:0;padding:0;margin:0}
+.dockChoice legend {margin:0 0 6px;padding:0;font-size:14px;font-weight:550}
+.dockSegments {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);position:relative;isolation:isolate;border:1px solid var(--line);border-radius:10px;padding:2px;touch-action:pan-y}
+.dockSegments label {min-width:0;position:relative;z-index:1;cursor:pointer}
+.dockSegments input[type="radio"] {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}
+.dockSegments label span {height:100%;display:grid;place-items:center;text-align:center;min-height:38px;padding:3px;font-size:13px;line-height:1.22}
+.dockSegments :checked+span {font-weight:650}
+.choiceIndicator::after,.rangeLens::after,.switchTrack i::after {content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid color-mix(in srgb,var(--ink) 48%,transparent);pointer-events:none}
+.choiceIndicator::after {border-color:color-mix(in srgb,var(--ink) 22%,transparent)}
+.dockNumbers,.dockDisclosureBody {display:grid;gap:10px;min-width:0}
+.dockSetting {display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px}
+.dockSetting select {max-width:65%;font-size:14px}
+.dockDisclosure {border-top:1px solid var(--line);min-width:0}
+.dockDisclosure>summary {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;font-size:14px;font-weight:580}
+.dockDisclosure>summary small {display:block;font-weight:400;color:var(--muted)}
+.dockDisclosure>summary svg {flex:none;transition:transform 240ms ease-in-out}
+.dockDisclosure[open]>summary:not([aria-expanded="false"]) svg {transform:rotate(180deg)}
+.dockDisclosureMore {border:0}
+.dockDisclosureMore>summary {justify-content:center;width:88px;margin-inline:auto;border-radius:22px;color:var(--muted);cursor:pointer;list-style:none}
+.dockDisclosureMore>summary::-webkit-details-marker {display:none}
+.dockDisclosureClip {overflow:clip}
+.dockDisclosureBody {padding:4px 0 10px}
+.rangeHeading>span {color:var(--muted)}.rangeRow{padding:5px 0}
+.rangeTrack{height:34px}
+.rangeLens {background:#f3f8f6}.rangeLens[data-glass-ready]::after {background:#ffffff44;border-color:#ffffffb0}
+.switchTrack i[data-glass-ready]::after {background:#ffffff66;border-color:#ffffffba}
+.lensBacking {display:none}
+@media(forced-colors:active){.rangeRail,.switchTrack,.choiceIndicator{border:1px solid ButtonText}.rangeLens,.switchTrack i,.rangeRail>i{forced-color-adjust:none;background:Highlight}}
+.appShell [data-glass-host][data-glass-ready],.stage [data-glass-host][data-glass-ready] {
+  background:transparent!important;border-color:transparent!important;box-shadow:none!important;
+}

@@ -1,0 +1,11 @@
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./components/liquid-glass/glass-layer.tsx";
+@source "./components/liquid-glass/glass-tabs.tsx";
+@source "./components/liquid-glass/glass-lens.tsx";
+@source "./components/liquid-glass/glass-popover.tsx";
+@source "./components/liquid-glass/glass-popup.tsx";
+@source "./components/liquid-glass/glass-slide-to-confirm.tsx";
+@source "./components/liquid-glass/controls";
+@custom-variant dark (&:where([data-appearance="dark"], [data-appearance="dark"] *));

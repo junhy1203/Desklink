@@ -40,6 +40,37 @@ func TestAdmission(t *testing.T) {
 		t.Fatal("expired code accepted")
 	}
 }
+
+func TestSharedControlAdmissionKeepsSurvivingControllers(t *testing.T) {
+	first, stopFirst := context.WithCancel(context.Background())
+	defer stopFirst()
+	second, stopSecond := context.WithCancel(context.Background())
+	defer stopSecond()
+	a := admission{
+		active: true, accountID: "owner", approved: true,
+		controllers: map[string]context.CancelFunc{"first": stopFirst, "second": stopSecond},
+	}
+	a.stop = a.stopControllers
+	if !a.shareAllowed("owner") || a.shareAllowed("other") {
+		t.Fatal("shared control must stay within the approved account")
+	}
+	a.spectators = 1
+	if a.shareAllowed("owner") {
+		t.Fatal("accepted viewers count toward concurrent session capacity")
+	}
+	a.leaveController("first")
+	if !a.active || second.Err() != nil || !a.shareAllowed("owner") {
+		t.Fatal("the surviving controller must remain in the approved session")
+	}
+	a.command("stop")
+	if second.Err() == nil || first.Err() != nil {
+		t.Fatal("host stop must cancel the surviving controller")
+	}
+	a.leaveController("second")
+	if a.active || a.shareAllowed("owner") {
+		t.Fatal("approval must end when the last controller leaves")
+	}
+}
 func TestInputLanes(t *testing.T) {
 	var out bytes.Buffer
 	c := controls{pipe: &out}
@@ -68,6 +99,36 @@ func TestInputLanes(t *testing.T) {
 	c.accept("motion", b)
 	if out.Len() != 64 {
 		t.Fatal("late motion must not undo the ordered click position")
+	}
+	b[1], b[2] = 4, 1
+	binary.LittleEndian.PutUint32(b[4:], 19)
+	c.accept("control", b)
+	b[1], b[2] = 1, 0
+	binary.LittleEndian.PutUint32(b[4:], 18)
+	c.accept("motion", b)
+	if out.Len() != 80 {
+		t.Fatal("late motion must not undo the ordered wheel position")
+	}
+	for i, op := range []byte{6, 8, 13} {
+		seq := uint32(22 + i*2)
+		b[1] = op
+		binary.LittleEndian.PutUint32(b[4:], seq)
+		c.accept("control", b)
+		b[1] = 1
+		binary.LittleEndian.PutUint32(b[4:], seq-1)
+		c.accept("motion", b)
+	}
+	if out.Len() != 128 {
+		t.Fatal("late mouse coordinates overrode a newer relative move, touch, or pen input")
+	}
+	b[1], b[2] = 8, touchKeepsMousePosition
+	binary.LittleEndian.PutUint32(b[4:], 29)
+	c.accept("control", b)
+	b[1], b[2] = 1, 0
+	binary.LittleEndian.PutUint32(b[4:], 28)
+	c.accept("motion", b)
+	if out.Len() != 160 {
+		t.Fatal("independent touch must not discard pending mouse motion")
 	}
 }
 

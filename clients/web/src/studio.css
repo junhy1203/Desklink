@@ -1,0 +1,186 @@
+@font-face {
+  font-family: "Pretendard Variable";
+  src: url("./fonts/PretendardVariable.woff2") format("woff2");
+  font-weight: 45 920;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark; --background:#1b1c20; --card:#24262b; --surface:#303239; --sidebar:#212328;
+  --ink:#f5f5f7; --muted:#b7bbc6; --line:#434650; --accent:#8fd6c2; --accent-ink:#132620;
+  --online:#85d9af; --danger:#ffb4b1; --select:#363a43;
+  --safe-top:max(env(safe-area-inset-top,0px),var(--native-safe-top,0px));
+  --safe-right:max(env(safe-area-inset-right,0px),var(--native-safe-right,0px));
+  --safe-bottom:max(env(safe-area-inset-bottom,0px),var(--native-safe-bottom,0px));
+  --safe-left:max(env(safe-area-inset-left,0px),var(--native-safe-left,0px));
+  --control-radius:9px; --motion:160ms; --spring:cubic-bezier(.2,.82,.24,1.06);
+  font: 16px/1.48 "Pretendard Variable", system-ui, sans-serif;
+  background:var(--background); color:var(--ink); -webkit-text-size-adjust:100%; -webkit-tap-highlight-color:transparent;
+}
+:root[data-theme="light"], :root[data-theme="system"][data-android-scheme="light"] {
+  color-scheme:light; --background:#f5f5f7; --card:#fff; --surface:#eceef2; --sidebar:#f1f2f5; --ink:#1b1d25;
+  --muted:#515969; --line:#cfd3dc; --accent:#08634f; --accent-ink:white; --online:#197046; --danger:#a23738; --select:#e4e7ed;
+}
+@media(prefers-color-scheme:light) {
+  :root[data-theme="system"]:not([data-android-scheme]) {color-scheme:light;--background:#f5f5f7;--card:white;--surface:#eceef2;--sidebar:#f1f2f5;--ink:#1b1d25;--muted:#515969;--line:#cfd3dc;--accent:#08634f;--accent-ink:white;--online:#197046;--danger:#a23738;--select:#e4e7ed}
+}
+* {box-sizing:border-box}
+body {margin:0}
+[hidden] {display:none!important}
+.srOnly {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+button,input,select,textarea {font:inherit;color:inherit}
+pre,code,kbd,samp {font-family:inherit}
+button,summary,a {touch-action:manipulation}
+button,select,input,textarea {border:1px solid var(--line);background:var(--card);border-radius:9px}
+input:not([type="radio"]):not([type="range"]),select,textarea {min-width:0;padding:8px 10px}
+button {padding:7px 12px;cursor:pointer}
+button:disabled {opacity:.46;cursor:default}
+button:not(:disabled):hover,summary:hover {background-color:var(--surface)}
+:focus {
+ outline:none!important;
+ --tw-ring-shadow:0 0 #0000!important;
+ --tw-ring-offset-shadow:0 0 #0000!important;
+}
+.glassRange :has(:focus-visible) {outline:none}
+a {color:var(--accent)}
+svg {display:block;flex:none}
+h1,h2,h3,p {margin:0}
+small {font-size:.8rem}
+summary {cursor:pointer;list-style:none}
+summary::-webkit-details-marker {display:none}
+.appShell {min-height:100dvh}
+.appBar {min-height:66px;display:grid;grid-template-columns:minmax(145px,1fr) auto minmax(145px,1fr);align-items:center;gap:16px;padding:8px max(24px,calc((100vw - 1200px)/2)) 8px;background:var(--sidebar);border-bottom:1px solid var(--line)}
+.wordmark,.appRoutes,.appRoutes button,.deskButton,.deskIcon,.deskProfile summary,.detailActions,.sceneLinks,.presence,.hostButtonRow,.hostPrimaryActions,.deskCardHeading,.hostAccountIdentity,.hostSessionRow {display:flex;align-items:center}
+.wordmark {gap:9px;font-size:21px;font-weight:730;letter-spacing:-.045em}.wordmark svg,.sceneCopy>svg {color:var(--accent)}
+.appRoutes {gap:5px}.appRoutes button {border:0;background:transparent;gap:7px;min-height:42px;padding:8px 14px;color:var(--muted);font-size:14px;font-weight:590}
+.appRoutes button[aria-current] {color:var(--ink);background:var(--surface)}
+.appRoutes button {position:relative;isolation:isolate}
+.routeMaterial {position:absolute;inset:0;z-index:-1;isolation:isolate;border-radius:inherit;pointer-events:none}
+.accountSlot {min-width:0;justify-self:end;font-size:13px}
+.deskProfile,.deskDeviceMenu {position:relative}.deskProfile summary {gap:8px;min-height:44px}.deskEmail {max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.deskAvatar {display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--select);color:var(--accent);font-weight:650}
+.deskPopover {position:absolute;z-index:8;right:0;top:100%;display:grid;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:5px;min-width:max-content;box-shadow:0 7px 24px #0002}
+.deskPopover>* {display:block;text-align:start;padding:9px 12px;border:0;background:transparent;color:var(--ink);text-decoration:none;font-size:14px}
+.deskPopover .danger,.hostDanger {color:var(--danger)}
+.deskMobileEmail {max-width:70vw;overflow-wrap:anywhere;color:var(--muted)}
+.libraryWorkspace {width:min(100%,1100px);margin:auto;padding:clamp(24px,5vh,56px) clamp(18px,4vw,44px) 40px}
+.pageHeading {display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:22px}
+.pageHeading h1,.sceneCopy h1 {font-size:clamp(25px,2.7vw,36px);font-weight:650;letter-spacing:-.055em;line-height:1.2}
+.deskButton,.deskIcon {justify-content:center;gap:8px;min-height:40px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.deskButton {padding:8px 14px;width:fit-content}.deskButton.primary {background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.deskButton.primary:hover:not(:disabled) {background:var(--accent);filter:brightness(.94)}
+.deskIcon {padding:0;width:40px;flex:none}.deviceBrowser,.settingsBook,.hostOverview,.guide {display:grid;grid-template-columns:minmax(235px,.82fr) minmax(0,1.4fr);gap:0;align-items:start}
+.deviceIndex {max-height:65dvh;overflow-y:auto;scrollbar-width:thin;padding:0 clamp(16px,2vw,26px) 0 0}
+.indexTools {display:flex;align-items:center;gap:6px;margin-bottom:12px}
+.indexTools .deskIcon {background:transparent;border:0}
+.deskSearch {display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:0 12px;border:1px solid var(--line);border-radius:10px;color:var(--muted);background:var(--surface)}
+.deskSearch input[type="search"] {width:100%;height:40px;padding:0;background:transparent;border:0;outline:none}
+.deviceRow,.settingsBook nav button,.directLink {width:100%;display:flex;align-items:center;gap:12px;text-align:start;border:0;background:transparent}
+.deviceRow {padding:12px 10px;min-height:68px;border-radius:10px}
+.deviceRow[aria-pressed="true"],.settingsBook nav button[aria-current] {background:var(--select);color:var(--ink)}
+.deviceDetail {scroll-margin-bottom:82px}.deviceRow>svg:first-child {color:var(--muted)}.deviceRow>span {min-width:0;flex:1;display:grid}.deviceRow strong {font-size:15px;overflow-wrap:anywhere;font-weight:620}
+.deviceRow small,.detailInfo p,.settingsBook small,.hostMachineInfo p,.guide li,.hostRecords p,.indexEmpty,.sceneCopy>p,.hostAppLabel,.pageHeading>small {color:var(--muted)}
+.statusDot {width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}.statusDot.on {background:var(--online)}
+.directLink {border-top:1px solid var(--line);border-radius:0;padding:16px 9px;margin-top:14px;font-size:14px;color:var(--muted)}
+.directLink svg:last-child {margin-inline-start:auto}
+.deviceDetail {min-width:0;border-inline-start:1px solid var(--line);padding-inline-start:clamp(20px,3vw,40px)}
+.detailArt,.sceneArt,.hostArt {display:grid;place-items:center;background:var(--art);border-radius:16px}
+.deviceArtwork {display:block;width:100%;height:auto;object-fit:contain}
+.detailArt .deviceArtwork {width:min(64%,285px);margin:26px auto}
+.detailInfo {position:relative;padding:20px 2px}.presence {gap:7px;color:var(--muted);font-size:13px}
+.detailInfo h2,.hostMachineInfo h2 {margin:4px 0 0;font-size:clamp(22px,2.5vw,30px);letter-spacing:-.04em;line-height:1.2;overflow-wrap:anywhere}
+.detailInfo>p {margin-top:4px;font-size:14px}.detailActions {gap:6px;margin-top:14px}.detailActions .deskButton {min-width:102px}
+.vacant {text-align:center;color:var(--muted)}.vacant .deviceArtwork {width:min(50%,200px);margin:24px auto;opacity:.6}
+.linkRequest {display:flex;align-items:center;gap:12px;padding:12px 16px;margin-bottom:22px;border-inline-start:3px solid var(--accent);background:var(--select);border-radius:3px 10px 10px 3px}
+.linkRequest>div {flex:1;min-width:0}.linkRequest strong {font-size:14px}.linkRequest p {color:var(--muted);font-size:13px}
+.pairingScene {display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,4vw,50px);align-items:center;max-width:850px;margin:clamp(16px,8vh,80px) auto}
+.sceneCopy {display:grid;justify-items:start;gap:16px;min-width:0}.sceneCopy>p {max-width:25em}.sceneCopy>article {display:grid;gap:14px;width:100%}
+.sceneCopy form,.addressForm {display:grid;align-items:start;justify-items:stretch;gap:8px;width:100%;max-width:390px}.sceneCopy form>button {margin-top:4px}
+.sceneArt {padding:24px 12px}.sceneLinks {flex-wrap:wrap;gap:16px}.sceneLinks :is(button,a) {border:0;background:transparent;padding:5px 0;color:var(--accent);font-size:14px;text-decoration:none}
+.settingsBook {grid-template-columns:minmax(160px,230px) minmax(0,1fr);gap:clamp(18px,4vw,46px)}
+.settingsBook nav {display:grid;gap:4px;border-top:1px solid var(--line);padding-top:8px}
+.settingsBook nav button {min-height:48px;padding:9px 10px;font-size:14px;font-weight:550}.settingsBook nav button svg:last-child {margin-inline-start:auto}
+.settingsLeaf {max-width:640px;min-width:0;display:grid;gap:14px;border-top:1px solid var(--line);padding:14px 0}
+.settingsLeaf>h2,.guide h2,.hostRecords h2,.hostWorkspace .deskCardHeading h2 {font-size:19px;letter-spacing:-.035em}
+.hostOverview {grid-template-columns:minmax(240px,.84fr) minmax(0,1fr);gap:clamp(20px,4vw,52px)}.hostArt {padding:18px}.hostArt img {width:min(78%,300px)}
+.hostMachineInfo {padding:14px 0}.hostPrimaryActions,.hostButtonRow,.hostSessionRow {gap:6px;flex-wrap:wrap;margin-top:12px}
+.hostRecords {display:grid;gap:22px}.hostRecords>section,.settingsLeaf>section,.supportPage .guide {border-top:1px solid var(--line);padding-block:14px}
+.hostWorkspace .deskCardHeading {gap:8px;margin-bottom:9px}.hostWorkspace .deskCard p {font-size:14px;margin-block:8px}
+.hostAccount+.hostAccount,.hostToggle,.hostAccount .toggleRow {border-top:1px solid var(--line);padding-block:8px}.hostAccountIdentity {gap:8px}.hostAccountIdentity small {display:block;color:var(--muted)}
+.hostToggle {display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px}.hostToggle span small {display:block;color:var(--muted)}
+.hostToggle select {max-width:55%}.hostLogs {white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);padding:12px;max-height:55vh;overflow:auto}
+.hostBadge {font-size:13px;color:var(--accent)}.hostSingle {max-width:700px}.deskCardHeading>button {margin-inline-start:auto}
+.guide {gap:32px;align-items:center}.guide img {width:min(100%,330px)}.guide li,.deskModal li {margin-block:7px}
+.deskModal {width:min(410px,calc(100% - 28px));border:1px solid var(--line);border-radius:16px;padding:22px;background:var(--card);color:var(--ink)}
+.deskModal::backdrop {background:#09121680}.deskModal ol {padding-left:1.6em;color:var(--muted)}.deskModal h2 {font-size:20px}.deskModal form {margin-top:16px}
+.deskFeedback,.feedback {margin-top:14px;font-size:14px;color:var(--ink)}.indexEmpty {padding:12px 4px}
+@media(max-width:760px) {
+ .appBar {grid-template-columns:1fr auto;gap:8px;padding:8px max(16px,env(safe-area-inset-left));min-height:56px}
+ .appRoutes {position:fixed;z-index:7;bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);max-width:calc(100% - 20px);width:max-content;justify-content:center;border:1px solid var(--line);border-radius:24px;padding:4px;background:var(--card);box-shadow:0 2px 12px #0002}
+ .appRoutes button {border-radius:20px;padding:6px 11px;gap:5px;white-space:nowrap;min-height:44px}.appShell {padding-bottom:76px}
+ .deskEmail,.deskProfile summary>svg {display:none}.deskProfile summary {min-width:44px;justify-content:center}
+ .libraryWorkspace {padding-top:22px}.pageHeading {margin-bottom:16px}.wordmark {font-size:19px}
+ .deviceBrowser {grid-template-columns: minmax(160px,.8fr) minmax(0,1fr)}.deviceIndex {padding-right:12px}
+ .detailArt .deviceArtwork {width:76%;margin:15px auto}.settingsBook {grid-template-columns: minmax(138px,170px) minmax(0,1fr);gap:16px}
+ .hostOverview {grid-template-columns:minmax(0,.85fr) minmax(0,1fr);gap:18px}.toggleRow {gap:6px}
+}
+@media(max-width:540px) {
+ .deviceBrowser,.hostOverview,.guide,.settingsBook {grid-template-columns:1fr}
+ .deviceIndex {padding:0}.deviceRow {min-height:56px;padding:8px 9px}.deviceDetail {border:0;padding:16px 0 0;display:grid;grid-template-columns: minmax(105px,.75fr) minmax(0,1fr);align-items:center;gap:14px}
+ .detailArt {min-height:118px}.detailArt .deviceArtwork {width:95%;margin:0}.detailInfo {padding:0}.detailInfo h2 {font-size:21px}
+ .directLink {padding:10px 9px;margin-top:8px}.settingsBook nav {display:flex;flex-wrap:wrap;border:0;padding:0;gap:4px}.settingsBook nav button {width:auto;font-size:13px;min-height:42px;padding:6px 9px;gap:5px}.settingsBook nav button svg:last-child {display:none}
+ .sceneArt {grid-row:1;max-width:270px;width:75%;justify-self:center;padding:12px}.pairingScene {grid-template-columns:1fr;gap:18px;margin:0 auto;max-width:360px}.sceneCopy {gap:10px}.sceneCopy>svg {display:none}
+ .hostArt {max-height:165px}.hostArt img {width:auto;height:130px}.hostRecords {gap:12px}.guide>img {width:180px;justify-self:center}
+ .linkRequest {flex-wrap:wrap;padding:10px}.linkRequest>svg {display:none}.hostAppLabel {font-size:12px}.appRoutes button {font-size:13px}.hostWorkspace .hostToggle {flex-wrap:wrap}.deskModal {padding:16px}
+}
+@media(max-width:390px) {.appRoutes button{gap:4px;padding:5px 8px}.appRoutes button svg{width:14px}.appRoutes{gap:1px}}
+
+.appShell {padding-bottom:var(--safe-bottom)}
+.appBar {
+  padding-block:calc(var(--safe-top) + 8px) 8px;
+  padding-inline:max(var(--safe-left),20px,calc((100% - 1240px)/2)) max(var(--safe-right),20px,calc((100% - 1240px)/2));
+}
+.appBar .wordmark {font-weight:735;letter-spacing:-.038em}
+.appRoutes button {border-radius:22px}
+.libraryWorkspace {
+  width:min(100%,1070px);
+  padding:clamp(18px,4vh,38px) max(18px,var(--safe-right)) 32px max(18px,var(--safe-left));
+}
+.pageHeading h1,.sceneCopy h1 {font-size:clamp(26px,3vw,34px);font-weight:715;letter-spacing:-.039em}
+.deviceBrowser,.guide {display:block;max-width:880px}
+.deviceIndex {max-height:none;overflow:visible;padding:0}
+.indexTools {max-width:470px;margin-bottom:18px}
+.deviceRow {display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:center;margin:0;border-top:1px solid var(--line);border-radius:0;min-height:66px}
+.deviceRow>.deviceGlyph {display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--surface);color:var(--muted)}
+.deviceSummary {min-width:0}.deviceSummary h2 {font-size:16px;letter-spacing:-.02em;overflow-wrap:anywhere}.deviceSummary p {font-size:13px;color:var(--muted)}
+.deviceRow>.devicePresence {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.deviceActions {display:flex;align-items:center;gap:4px}.deviceActions .deskIcon {border:0;background:transparent}
+.deviceActionsGlass {width:min(245px,calc(100dvw - var(--safe-left) - var(--safe-right) - 20px));overflow-wrap:anywhere;background:var(--card);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 24px #0003}
+.sessionResult {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pairingScene {display:block;width:min(100%,470px);margin:clamp(12px,5vh,38px) 0 0;padding:clamp(18px,4vw,30px);border:1px solid var(--line);border-radius:17px;background:var(--card)}
+.sceneCopy>svg {display:block;width:36px;height:36px}
+.settingsBook {grid-template-columns:clamp(200px,24vw,244px) minmax(0,700px);gap:clamp(18px,4vw,42px)}
+.settingsBook nav {border:0;padding:6px;background:var(--sidebar);border-radius:12px}
+.settingsBook nav button {gap:9px;padding-inline:10px}
+.settingsLeaf {max-width:700px;padding-block:4px 14px;border:0;gap:12px}
+.settingsLeaf>h2 {font-size:21px}.settingsBack {display:none}
+@media(max-width:760px) {
+  .appBar {padding-inline:max(16px,var(--safe-left)) max(16px,var(--safe-right))}
+  .appRoutes {bottom:calc(var(--safe-bottom) + 8px);max-width:calc(100% - var(--safe-left) - var(--safe-right) - 12px)}
+  .appShell {padding-bottom:calc(68px + var(--safe-bottom))}
+}
+@media(max-width:600px) {
+  .settingsBook {grid-template-columns:minmax(0,1fr)}
+  .settingsBook[data-detail="false"] .settingsLeaf,.settingsBook[data-detail="true"] nav {display:none}
+  .settingsBook nav {display:grid;gap:4px}.settingsBook nav button {width:100%;font-size:15px;min-height:48px}
+  .settingsBook nav button svg:last-child {display:block}
+  .settingsBack {display:flex;align-items:center;gap:4px;width:fit-content;color:var(--accent);border:0;background:transparent;padding-inline:0;min-height:44px}
+  .settingsBack svg {transform:rotate(180deg)}
+}
+@media(max-width:440px) {
+  .deviceRow {grid-template-columns:auto minmax(0,1fr) auto;column-gap:8px;row-gap:2px;padding-inline:0}
+  .deviceActions {grid-column:3;grid-row:1/3}.deviceRow>.devicePresence {grid-column:2;grid-row:2;font-size:12px}
+  .deviceRow>.deviceGlyph {grid-row:1/3}
+}
+@media (prefers-reduced-motion:reduce) {*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}

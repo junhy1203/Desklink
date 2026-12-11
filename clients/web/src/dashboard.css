@@ -165,6 +165,7 @@
 .deskDeviceName > div { min-width: 0; }
 .deskDeviceName strong, .deskOS { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .deskDeviceName small, .deskDeviceName .deskPresence { display: none; }
+.deskDeviceName small.deskDeviceUpdate { display: block; font-size: 12px; color: var(--muted); }
 .deskDeviceActions { justify-content: flex-end; gap: 2px; }
 .deskDeviceActions .deskIcon { width: 32px; }
 .deskDeviceActions .deskButton { min-height: 36px; }

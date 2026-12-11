@@ -4,17 +4,22 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build --base=./",
+    "build": "tsc --noEmit && vite build --configLoader runner --base=./",
+    "preview:session": "vite --configLoader runner --host 127.0.0.1 --port 4175 --strictPort",
     "test:e2e": "node ../../tests/browser.mjs"
   },
   "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
     "react": "19.2.0",
     "react-dom": "19.2.0"
   },
   "devDependencies": {
-    "@types/react": "19.2.2",
+    "@tailwindcss/vite": "4.1.18",
+    "@types/react": "19.2.10",
     "@types/react-dom": "19.2.2",
     "playwright-core": "1.56.1",
+    "tailwindcss": "4.1.18",
     "typescript": "5.9.3",
     "vite": "7.3.8"
   }

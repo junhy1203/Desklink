@@ -1,0 +1,323 @@
+{
+  "source": "2026-12-06T05:17:18.095Z",
+  "flags": "default",
+  "captures": [
+    {
+      "file": "chrome-440x420-dark.png",
+      "viewport": [
+        440,
+        420
+      ],
+      "documentWidth": 440,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 63,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 191,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "chrome-440x420-light.png",
+      "viewport": [
+        440,
+        420
+      ],
+      "documentWidth": 440,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 63,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 191,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 133,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "chrome-850x620-dark.png",
+      "viewport": [
+        850,
+        620
+      ],
+      "documentWidth": 850,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 187,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 158,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 111,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "chrome-850x620-light.png",
+      "viewport": [
+        850,
+        620
+      ],
+      "documentWidth": 850,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 187,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 158,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 111,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "chrome-1280x800-dark.png",
+      "viewport": [
+        1280,
+        800
+      ],
+      "documentWidth": 1280,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 207,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 254,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 174,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "chrome-1280x800-light.png",
+      "viewport": [
+        1280,
+        800
+      ],
+      "documentWidth": 1280,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 207,
+          "height": 93,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 254,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 174,
+          "height": 79,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        },
+        {
+          "width": 37,
+          "height": 52,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    }
+  ],
+  "stages": [
+    "home",
+    "settings",
+    "quality",
+    "accounts",
+    "diagnostics",
+    "about",
+    "size 440x420",
+    "theme dark",
+    "theme light",
+    "size 850x620",
+    "theme dark",
+    "theme light",
+    "size 1280x800",
+    "theme dark",
+    "theme light"
+  ],
+  "runtime": "Chrome 158.0.8127.108",
+  "bridge": false,
+  "home": [
+    {
+      "file": "chrome-home-440x420-dark.png"
+    },
+    {
+      "file": "chrome-home-920x650-light.png"
+    }
+  ],
+  "requests": [
+    "status",
+    "quality",
+    "logs"
+  ],
+  "errors": []
+}

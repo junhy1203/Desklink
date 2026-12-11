@@ -57,13 +57,15 @@
   flex-direction: column;
   gap: 6px;
 }
-.settingsGrid select {
+.settingsGrid select,
+.settingsGrid input[type="number"] {
   font: inherit;
   color: inherit;
   background: var(--card);
   border: 1px solid var(--line);
   padding: 9px;
   border-radius: 8px;
+  min-width: 0;
 }
 .settingsGrid input[type="checkbox"] {
   width: 18px;

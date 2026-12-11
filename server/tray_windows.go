@@ -103,18 +103,22 @@ func runTray(p *profile, dashboard *dashboardProcess) {
 			log.Printf("호스트 창 열기 실패: %v", err)
 		}
 	}
+	label := "Desklink"
+	if windows.GetCurrentProcessToken().IsElevated() {
+		label = "Desklink (관리자)"
+	}
 	tip := func() string {
 		p.a.Lock()
 		defer p.a.Unlock()
 		switch {
 		case p.a.paused:
-			return "Desklink · 호스트 중지됨"
+			return label + " · 호스트 중지됨"
 		case p.a.decision != nil:
-			return "Desklink · 원격 연결 요청"
+			return label + " · 원격 연결 요청"
 		case p.a.active:
-			return "Desklink · 원격 세션 연결 중"
+			return label + " · 원격 세션 연결 중"
 		default:
-			return "Desklink · 호스트 실행 중"
+			return label + " · 호스트 실행 중"
 		}
 	}
 	setTip := func() {

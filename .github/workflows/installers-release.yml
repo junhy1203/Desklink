@@ -1,10 +1,8 @@
-name: Windows and Android release installers
+name: Desklink release
 
 on:
   push:
     tags: ['v*']
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +28,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: '1.27.4'
+          go-version-file: server/go.mod
           cache: false
       - name: Verify the release source and version
         shell: pwsh
@@ -41,6 +39,9 @@ jobs:
             throw 'Use a vMAJOR.MINOR.PATCH release tag.'
           }
           $version = [version]$env:GITHUB_REF_NAME.Substring(1)
+          if ((Get-Content server/VERSION -Raw).Trim() -cne "$version") {
+            throw 'Release tag must match server/VERSION.'
+          }
           $androidCode = 1L + (($version.Major * 256L + $version.Minor) * 65536L) + $version.Build
           if ($version.Major -gt 255 -or $version.Minor -gt 255 -or $version.Build -gt 65535 -or $androidCode -gt 2100000000) {
             throw 'Release version is outside MSI/APK limits.'
@@ -59,6 +60,7 @@ jobs:
           cmake --build build/native --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item build/native/Release/desk-input.exe build/desk-input.exe
+          Copy-Item build/native/Release/desk-capture.exe build/desk-capture.exe
           Set-Location server
           go test ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -88,22 +90,46 @@ jobs:
           } finally {
             if (Test-Path -LiteralPath $keystore) { Remove-Item -LiteralPath $keystore }
           }
-      - name: Stage both verified installers
+      - name: Stage Windows, Android and web
         run: |
           New-Item -ItemType Directory build/release | Out-Null
           Copy-Item build/release-site/Desklink-Windows.msi build/release/
+          Copy-Item build/release-site/Desklink-Windows.zip build/release/
           Copy-Item build/android/Desklink.apk build/release/Desklink-Android.apk
-          Get-ChildItem build/release -File | Sort-Object Name | ForEach-Object {
-            "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
-          } | Set-Content build/release/SHA256SUMS.txt -Encoding ascii
+          Compress-Archive -Path 'clients/web/dist/*' -DestinationPath build/release/Desklink-Web.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desklink-release-installers
           path: build/release/*
           if-no-files-found: error
 
+  ipad:
+    if: github.repository == 'junhy1203/Desklink' && github.ref_type == 'tag'
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify the unsigned iPad IPA
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < server/VERSION)"
+          test "$GITHUB_REF_NAME" = "v$version"
+          export DESKLINK_IPAD_BUILD_NUMBER="1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          bash clients/ipad/build.sh unsigned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desklink-release-ipad
+          path: |
+            build/ipad/Desklink-iPadOS-unsigned.ipa
+            build/ipad/Desklink-iPadOS-unsigned.ipa.sha256
+          if-no-files-found: error
+
   release:
-    needs: installers
+    needs: [installers, ipad]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -112,16 +138,22 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Attach the same build of both installers
+      - name: Publish all platforms together
         shell: bash
         run: |
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" --name desklink-release-installers --dir release
-          (cd release && sha256sum -c SHA256SUMS.txt)
+          gh run download "$GITHUB_RUN_ID" --name desklink-release-ipad --dir release
+          (
+            cd release
+            sha256sum -c Desklink-iPadOS-unsigned.ipa.sha256
+            sha256sum Desklink-Windows.msi Desklink-Windows.zip Desklink-Android.apk Desklink-iPadOS-unsigned.ipa Desklink-Web.zip > SHA256SUMS.txt
+          )
           tag="$GITHUB_REF_NAME"
-          assets=(release/Desklink-Windows.msi release/Desklink-Android.apk release/SHA256SUMS.txt)
+          assets=(release/*)
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" --clobber "${assets[@]}"
           else
-            gh release create "$tag" --verify-tag --generate-notes "${assets[@]}"
+            gh release create "$tag" --verify-tag --draft --generate-notes "${assets[@]}"
           fi
+          gh release edit "$tag" --draft=false

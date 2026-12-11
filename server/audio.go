@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"syscall"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -77,14 +76,14 @@ func captureAudio(parent context.Context, track *webrtc.TrackLocalStaticSample) 
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	source := exec.CommandContext(ctx, *input, "--audio")
-	source.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	source.SysProcAttr = streamingProcessAttrs()
 	pcm, err := source.StdoutPipe()
 	if err != nil {
 		return err
 	}
 	defer pcm.Close()
 	encoder := exec.CommandContext(ctx, *ffmpeg, "-hide_banner", "-loglevel", "error", "-probesize", "32", "-analyzeduration", "0", "-f", "wav", "-i", "pipe:0", "-ac", "2", "-ar", "48000", "-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "20", "-b:a", "96k", "-page_duration", "20000", "-flush_packets", "1", "-f", "ogg", "pipe:1")
-	encoder.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	encoder.SysProcAttr = streamingProcessAttrs()
 	encoder.Stdin = pcm
 	encoder.Stderr = os.Stderr
 	encoded, err := encoder.StdoutPipe()
@@ -95,6 +94,7 @@ func captureAudio(parent context.Context, track *webrtc.TrackLocalStaticSample) 
 	if err = source.Start(); err != nil {
 		return err
 	}
+	configureStreamingChild(source.Process.Pid)
 	defer func() { stop(); source.Wait() }()
 	sourceJob, err := ownEncoder(source.Process.Pid)
 	if err != nil {
@@ -104,6 +104,7 @@ func captureAudio(parent context.Context, track *webrtc.TrackLocalStaticSample) 
 	if err = encoder.Start(); err != nil {
 		return err
 	}
+	configureStreamingChild(encoder.Process.Pid)
 	defer func() { stop(); encoder.Wait() }()
 	encoderJob, err := ownEncoder(encoder.Process.Pid)
 	if err != nil {

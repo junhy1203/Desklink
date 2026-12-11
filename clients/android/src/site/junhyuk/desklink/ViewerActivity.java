@@ -42,6 +42,7 @@ public final class ViewerActivity extends Activity {
     private static final int LIGHT = Color.rgb(245, 247, 251);
     private FrameLayout stage;
     private WebView viewer;
+    private boolean escapePressed;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback exitFullscreen;
     private String pendingState;
@@ -165,14 +166,17 @@ public final class ViewerActivity extends Activity {
         if (APP_PATH.equals(path)) {
             file = "index.html";
             mime = "text/html";
-        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css|svg)")) {
+        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css|svg|webp|woff2)")) {
             file = path.substring(APP_PATH.length());
-            mime = file.endsWith(".svg") ? "image/svg+xml" : file.endsWith(".css") ? "text/css" : "text/javascript";
+            if (file.endsWith(".webp")) mime = "image/webp";
+            else if (file.endsWith(".woff2")) mime = "font/woff2";
+            else if (file.endsWith(".svg")) mime = "image/svg+xml";
+            else mime = file.endsWith(".css") ? "text/css" : "text/javascript";
         } else {
             return null;
         }
         try {
-            return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap(
+            return new WebResourceResponse(mime, file.endsWith(".woff2") ? null : "UTF-8", 200, "OK", Collections.singletonMap(
                 "Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; " +
                     "img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'"),
                 getAssets().open("web/" + file));
@@ -185,10 +189,42 @@ public final class ViewerActivity extends Activity {
         closeViewer();
         dashboard = home;
         viewer = new WebView(this) {
+            private float pendingX;
+            private float pendingY;
+            private int mouseButtons;
+            private boolean motionInFlight;
+            private int captureGeneration;
+
+            private void sendMouse(float wheel, boolean buttonEdge) {
+                if (viewer != this || !connected || !hasPointerCapture()) return;
+                boolean motionOnly = !buttonEdge && wheel == 0;
+                if (motionOnly && (motionInFlight || (pendingX == 0 && pendingY == 0))) return;
+                String report = "window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[" +
+                    pendingX + "," + pendingY + "," + mouseButtons + "," + wheel + "," +
+                    (buttonEdge ? 1 : 0) + "]}))";
+                pendingX = pendingY = 0;
+                if (!motionOnly) {
+                    evaluateJavascript(report, null);
+                    return;
+                }
+                motionInFlight = true;
+                int generation = captureGeneration;
+                evaluateJavascript(report, result -> {
+                    if (generation != captureGeneration) return;
+                    motionInFlight = false;
+                    sendMouse(0, false);
+                });
+            }
+
             @Override public boolean onCapturedPointerEvent(MotionEvent event) {
                 if (!connected || viewer != this || !hasPointerCapture()) return false;
                 int action = event.getActionMasked();
-                if (action == MotionEvent.ACTION_CANCEL) { releasePointerCapture(); return true; }
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    pendingX = pendingY = 0;
+                    mouseButtons = 0;
+                    sendMouse(0, true);
+                    return true;
+                }
                 float dx = 0, dy = 0;
                 if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
                     boolean pad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
@@ -201,16 +237,32 @@ public final class ViewerActivity extends Activity {
                         dy += event.getHistoricalAxisValue(axisY, i);
                     }
                 }
-                int wheel = Math.round(120 * event.getAxisValue(MotionEvent.AXIS_VSCROLL));
-                evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[" +
-                    dx + "," + dy + "," + (event.getButtonState() & 7) + "," + wheel + "]}))", null);
+                float wheel = 120 * event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                if (Float.isFinite(dx) && Float.isFinite(dy)) {
+                    pendingX += dx;
+                    pendingY += dy;
+                }
+                boolean buttonEvent = action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE ||
+                    action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP;
+                int buttons = buttonEvent ? event.getButtonState() & 7 : mouseButtons;
+                boolean buttonEdge = buttons != mouseButtons;
+                if (buttonEdge || (Float.isFinite(wheel) && wheel != 0)) {
+                    mouseButtons = buttons;
+                    sendMouse(Float.isFinite(wheel) ? wheel : 0, buttonEdge);
+                } else sendMouse(0, false);
                 return true;
             }
             @Override public void onPointerCaptureChange(boolean captured) {
                 super.onPointerCaptureChange(captured);
                 if (viewer != this) return;
+                if (!captured) {
+                    escapePressed = false;
+                    captureGeneration++;
+                    motionInFlight = false;
+                    pendingX = pendingY = 0;
+                    mouseButtons = 0;
+                }
                 evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse-lock',{detail:" + captured + "}))", null);
-                if (!captured) evaluateJavascript("window.dispatchEvent(new Event('desklink:mouse'))", null);
             }
         };
         viewer.setBackgroundColor(DARK);
@@ -219,8 +271,13 @@ public final class ViewerActivity extends Activity {
         viewer.getSettings().setAllowFileAccess(false);
         viewer.getSettings().setAllowContentAccess(false);
         viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        String nativeVersion = "";
+        try {
+            nativeVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
         viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() +
-            " DesklinkAndroid/1.1 DesklinkClipboard/1");
+            " DesklinkAndroid/1.1 DesklinkClipboard/1 DesklinkOAuth/2" +
+            (nativeVersion == null || nativeVersion.isEmpty() ? "" : " DesklinkNativeVersion/" + nativeVersion));
         viewer.setWebViewClient(new WebViewClient() {
             private boolean notified;
             private boolean committed;
@@ -291,7 +348,10 @@ public final class ViewerActivity extends Activity {
                         bars();
                     } else if ("session".equals(action)) {
                         connected = "open".equals(uri.getQueryParameter("value"));
-                        if (!connected) clipboardAllowed = null;
+                        if (!connected) {
+                            clipboardAllowed = null;
+                            if (clipboardPrompt != null) clipboardPrompt.dismiss();
+                        }
                         if (!connected && view.hasPointerCapture()) view.releasePointerCapture();
                         if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -308,18 +368,20 @@ public final class ViewerActivity extends Activity {
                     }
                     return true;
                 }
-                if (sameOrigin(origin, uri)) {
-                    return !allowedPage(origin, home, uri);
-                }
-                if (home && trusted(view) && "https".equals(uri.getScheme()) && "word.junhyuk.site".equals(uri.getEncodedAuthority())
-                    && "/desklink-auth/".equals(uri.getEncodedPath())) {
-                    String challenge = uri.getQueryParameter("challenge");
-                    String state = uri.getQueryParameter("android");
+                boolean deskOAuth = sameOrigin(origin, uri) && "/api/desk-auth/start".equals(uri.getEncodedPath());
+                boolean legacyOAuth = "https".equals(uri.getScheme()) && "word.junhyuk.site".equals(uri.getEncodedAuthority())
+                    && "/desklink-auth/".equals(uri.getEncodedPath());
+                if (home && trusted(view) && (deskOAuth || legacyOAuth)) {
+                    String challenge = uri.getQueryParameter(deskOAuth ? "desk_challenge" : "challenge");
+                    String state = uri.getQueryParameter(deskOAuth ? "desk_android" : "android");
                     if (challenge != null && state != null && challenge.matches(URL_TOKEN) && state.matches(URL_TOKEN)) {
                         pendingState = state;
                         openBrowser(uri);
                     }
                     return true;
+                }
+                if (sameOrigin(origin, uri)) {
+                    return !allowedPage(origin, home, uri);
                 }
                 if (trusted(view) && request.hasGesture() && "https".equals(uri.getScheme())) openBrowser(uri);
                 return true;
@@ -381,6 +443,11 @@ public final class ViewerActivity extends Activity {
         viewer.loadUrl(origin.toString());
     }
 
+    private static String clipboardRevision(ClipboardManager clipboard) {
+        ClipDescription description = clipboard.getPrimaryClipDescription();
+        return description == null ? "-" : Long.toString(description.getTimestamp());
+    }
+
     private void handleClipboard(WebView view, WebMessagePort port, String data, boolean allowed) {
         if (data == null || data.length() > 50000) return;
         JSONObject response = new JSONObject();
@@ -393,8 +460,7 @@ public final class ViewerActivity extends Activity {
             Object value = JSONObject.NULL;
             switch (request.getString("action")) {
                 case "revision":
-                    ClipDescription description = clipboard.getPrimaryClipDescription();
-                    value = description == null ? "-" : Long.toString(description.getTimestamp());
+                    value = clipboardRevision(clipboard);
                     break;
                 case "read":
                     ClipData clip = clipboard.getPrimaryClip();
@@ -410,6 +476,7 @@ public final class ViewerActivity extends Activity {
                     String text = request.getString("text");
                     if (text.length() > 8192) throw new IllegalArgumentException();
                     clipboard.setPrimaryClip(ClipData.newPlainText("Desklink", text));
+                    value = clipboardRevision(clipboard);
                     break;
                 default: throw new IllegalArgumentException();
             }
@@ -451,6 +518,7 @@ public final class ViewerActivity extends Activity {
         connected = false;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (viewer == null) return;
+        escapePressed = false;
         stage.removeView(viewer);
         viewer.destroy();
         viewer = null;
@@ -464,14 +532,24 @@ public final class ViewerActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && viewer != null && viewer.hasPointerCapture()) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN) viewer.releasePointerCapture();
+            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            if ((down || event.getAction() == KeyEvent.ACTION_UP) && escapePressed != down) {
+                escapePressed = down;
+                boolean legacyTap = !down && !event.isCanceled();
+                viewer.evaluateJavascript("if (window.dispatchEvent(new CustomEvent('desklink:escape-key'," +
+                    "{detail:" + down + ",cancelable:true})) && " + legacyTap + ") " +
+                    "window.dispatchEvent(new Event('desklink:escape'))", null);
+            }
             return true;
         }
         return super.dispatchKeyEvent(event);
     }
 
     @Override protected void onPause() {
-        if (viewer != null && viewer.hasPointerCapture()) viewer.releasePointerCapture();
+        escapePressed = false;
+        if (viewer != null) {
+            if (viewer.hasPointerCapture()) viewer.releasePointerCapture();
+        }
         super.onPause();
     }
 

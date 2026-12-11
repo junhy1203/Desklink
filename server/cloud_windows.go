@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -47,8 +49,20 @@ func pairingSite(parent context.Context) string {
 type account struct {
 	Secret, Email, ID string
 	Created           int64
-	DirectID          string `json:",omitempty"`
+	DirectID          string `json:"AccountDirectID,omitempty"`
+	DirectOnEnroll    bool   `json:",omitempty"`
 }
+
+func (a *account) bindAccount(id, email string) {
+	direct := a.ID == "" && a.DirectOnEnroll
+	a.ID, a.Email = id, email
+	a.DirectOnEnroll = false
+	a.DirectID = ""
+	if direct {
+		a.DirectID = id
+	}
+}
+
 type profile struct {
 	sync.Mutex
 	path, token, name string
@@ -60,6 +74,10 @@ type profile struct {
 	status            map[string]string
 	preferences       hostPreferences
 	logs              hostLog
+	deviceTest        deviceTestControl
+	relay             hostRelay
+	updating          bool
+	updateStatus      string
 }
 
 func protect(b []byte, encrypt bool) ([]byte, error) {
@@ -120,6 +138,7 @@ func newProfile(a *admission) (*profile, error) {
 	p.Lock()
 	p.setRunning(!p.preferences.Paused, false)
 	p.Unlock()
+	context.AfterFunc(ctx, p.relay.stop)
 	return p, nil
 }
 func verifier(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -138,7 +157,13 @@ type reply struct {
 	Candidates []webrtc.ICECandidateInit
 }
 
-var cloudHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, v []*http.Request) error { return http.ErrUseLastResponse }}
+var cloudHTTP = &http.Client{Transport: secureCloudTransport(), Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, v []*http.Request) error { return http.ErrUseLastResponse }}
+
+func secureCloudTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	return transport
+}
 
 func request(ctx context.Context, key, action string, body any) (reply, int, error) {
 	var out reply
@@ -197,6 +222,7 @@ func (p *profile) poll(ctx context.Context, v account) {
 			}
 		}
 		res, status, err := request(ctx, v.Secret, "poll", map[string]any{
+			"allowKeyless": true, "sharedInput": v.ID != "",
 			"wait": v.ID != "", "multi": v.ID != "", "session": controller, "sessions": sessions,
 		})
 		p.Lock()
@@ -226,9 +252,7 @@ func (p *profile) poll(ctx context.Context, v account) {
 				v.Email = res.Email
 				for i, x := range p.accounts {
 					if x.Secret == v.Secret {
-						p.accounts[i].ID = v.ID
-						p.accounts[i].Email = v.Email
-						p.accounts[i].DirectID = ""
+						p.accounts[i].bindAccount(v.ID, v.Email)
 						break
 					}
 				}
@@ -248,10 +272,14 @@ func (p *profile) poll(ctx context.Context, v account) {
 				keep[item.Session] = true
 			}
 			for id, worker := range active {
+				if !keep[id] {
+					worker.end()
+				}
+			}
+			for id, worker := range active {
 				if keep[id] {
 					continue
 				}
-				worker.end()
 				// Release the old controller's input before claiming a replacement.
 				select {
 				case <-ctx.Done():
@@ -270,14 +298,14 @@ func (p *profile) poll(ctx context.Context, v account) {
 			active[item.Session] = watching{finish, done, item.Offer.ViewOnly}
 			item.Offer.iceServers = item.ICEServers
 			go func(ac account, sid string, req offer) {
-				p.accept(child, ac, sid, req)
+				reason := p.accept(child, ac, sid, req)
 				finish()
 				close(done)
 				// A stale end is scoped to this ID. It must never delay
 				// claiming a replacement or end the replacing session.
 				cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
-				request(cleanup, ac.Secret, "end", map[string]string{"session": sid})
+				request(cleanup, ac.Secret, "end", map[string]string{"session": sid, "reason": reason})
 			}(v, item.Session, *item.Offer)
 		}
 		delay := 2500 * time.Millisecond
@@ -291,21 +319,35 @@ func (p *profile) poll(ctx context.Context, v account) {
 		}
 	}
 }
-func (p *profile) accept(parent context.Context, v account, sid string, req offer) {
+func (p *profile) accept(parent context.Context, v account, sid string, req offer) (reason string) {
+	// The authenticated relay scopes each pending offer to this registered device and account.
+	if req.SDP.Type != webrtc.SDPTypeOffer || !strings.HasPrefix(req.SDP.SDP, "v=0\r\n") {
+		return "viewer-key"
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	p.Lock()
 	direct := false
-	for _, linked := range p.accounts {
-		if linked.Secret == v.Secret && linked.ID != "" && linked.ID == v.ID && linked.Email == v.Email && linked.DirectID == linked.ID {
-			direct = true
-			break
+	authenticated := false
+	for i := range p.accounts {
+		linked := &p.accounts[i]
+		if linked.Secret != v.Secret || linked.ID == "" || linked.ID != v.ID || linked.Email != v.Email {
+			continue
 		}
+		req.keyless = true
+		authenticated = true
+		direct = linked.DirectID == linked.ID
+		break
+	}
+	if !authenticated {
+		p.Unlock()
+		log.Print("연결 요청 거절: 등록 계정을 확인할 수 없음")
+		return "viewer-key"
 	}
 	p.a.Lock()
 	p.Unlock()
 	if req.ViewOnly {
-		if p.a.paused || !p.a.approved || p.a.accountID != v.ID || p.a.spectators >= 2 || ctx.Err() != nil {
+		if !p.a.shareAllowed(v.ID) || ctx.Err() != nil {
 			p.a.Unlock()
 			return
 		}
@@ -315,40 +357,67 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 		p.runStream(ctx, cancel, v, sid, req)
 		return
 	}
-	if p.a.paused || p.a.active || ctx.Err() != nil {
-		p.a.Unlock()
-		return
+	if req.SharedInput {
+		if !p.a.shareAllowed(v.ID) || ctx.Err() != nil {
+			p.a.Unlock()
+			return
+		}
+		if !direct && p.a.decision != nil {
+			p.a.Unlock()
+			return "approval-busy"
+		}
+		p.a.controllers[sid] = cancel
+	} else {
+		if p.a.paused || p.a.active || ctx.Err() != nil {
+			p.a.Unlock()
+			return
+		}
+		p.a.active = true
+		p.a.viewer = v.Email
+		p.a.accountID = v.ID
+		p.a.controllers = map[string]context.CancelFunc{sid: cancel}
+		p.a.stop = p.a.stopControllers
 	}
-	p.a.id = secret(6)
-	p.a.active = true
-	p.a.viewer = v.Email
-	p.a.accountID = v.ID
-	p.a.stop = cancel
-	d := make(chan bool, 1)
+	var d chan bool
 	if !direct {
+		d = make(chan bool, 1)
+		p.a.id = secret(6)
 		p.a.decision = d
 	}
 	p.a.Unlock()
-	defer p.a.clear()
-	if !direct {
+	defer p.a.leaveController(sid)
+	if d != nil {
+		defer func() {
+			p.a.Lock()
+			if p.a.decision == d {
+				p.a.decision = nil
+			}
+			p.a.Unlock()
+		}()
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(45 * time.Second):
-			return
+			return "approval-timeout"
 		case yes := <-d:
 			if !yes {
-				return
+				return "denied"
 			}
 		}
 	}
-	p.a.Lock()
-	p.a.approved = ctx.Err() == nil
-	p.a.Unlock()
+	if !req.SharedInput {
+		p.a.Lock()
+		p.a.approved = ctx.Err() == nil
+		p.a.Unlock()
+	}
 	p.runStream(ctx, cancel, v, sid, req)
+	return
 }
 
 func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v account, sid string, req offer) {
+	if !req.ViewOnly && !req.SharedInput {
+		req.deviceTest = &p.deviceTest
+	}
 	p.Lock()
 	ctx = context.WithValue(ctx, qualityLimitKey{}, p.preferences.Quality)
 	ctx = context.WithValue(ctx, sessionAccessKey{}, p.preferences.Access)
@@ -358,7 +427,7 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 	}
 	log.Printf("원격 연결 승인 (보기 전용: %t)", req.ViewOnly)
 	defer log.Printf("원격 연결 종료 (보기 전용: %t)", req.ViewOnly)
-	ice := &cloudICE{servers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}}
+	ice := &cloudICE{servers: []webrtc.ICEServer{{URLs: []string{"stun:" + desklinkSTUN}}}}
 	if req.Trickle {
 		if len(req.iceServers) != 0 {
 			ice.servers = req.iceServers
@@ -372,6 +441,10 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 			res, _, err := request(ctx, v.Secret, "host-ice", map[string]any{"session": sid, "candidates": candidates})
 			return res.Candidates, err
 		}
+	}
+	if relay, ok := p.relay.candidate(); ok {
+		ice.servers = append([]webrtc.ICEServer{relay.config}, ice.servers...)
+		ice.hostRelay = func(c *webrtc.ICECandidate) bool { return p.relay.observed(relay, c) }
 	}
 	if err := stream(ctx, cancel, req, ice, func(msg any) error {
 		m := msg.(map[string]any)
@@ -399,13 +472,26 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	var in struct{ Action, ID string }
+	var in struct {
+		Action, ID string
+		deviceTestRequest
+	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&in) != nil {
 		http.Error(w, "invalid", 400)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
+	switch in.Action {
+	case "device-test-status", "device-test-start", "device-test-stop":
+		result, err := p.deviceTest.command(in.Action, in.deviceTestRequest)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(result)
+		return
+	}
 	var site string
 	if in.Action == "add" {
 		site = pairingSite(r.Context())
@@ -422,8 +508,18 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		p.a.Lock()
 		result = map[string]any{"accounts": rows, "name": p.name, "pending": p.a.decision != nil, "active": p.a.active,
 			"request": p.a.id, "viewer": p.a.viewer, "running": !p.a.paused, "startup": startupEnabled(),
-			"quality": p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion}
+			"elevated": windows.GetCurrentProcessToken().IsElevated(),
+			"quality":  p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion,
+			"relayEnabled": p.preferences.Relay, "relay": p.relay.state(),
+			"canUpdate": true, "updating": p.updating, "updateStatus": p.updateStatus}
 		p.a.Unlock()
+	case "update":
+		if p.updating {
+			http.Error(w, "이미 업데이트를 확인 중입니다.", 409)
+			return
+		}
+		p.updating, p.updateStatus = true, "새 버전을 확인하고 있습니다."
+		go p.installUpdate()
 	case "host-start", "host-pause", "host-restart":
 		prefs := p.preferences
 		prefs.Paused = in.Action == "host-pause"
@@ -443,6 +539,24 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		if err := p.savePreferences(prefs); err != nil {
 			http.Error(w, "화질 설정을 저장할 수 없습니다.", 500)
 			return
+		}
+	case "host-relay":
+		if in.ID != "on" && in.ID != "off" && in.ID != "retry" {
+			http.Error(w, "중계 설정이 올바르지 않습니다.", 400)
+			return
+		}
+		prefs := p.preferences
+		if in.ID != "retry" {
+			prefs.Relay = in.ID == "on"
+			if err := p.savePreferences(prefs); err != nil {
+				http.Error(w, "중계 설정을 저장할 수 없습니다.", 500)
+				return
+			}
+		}
+		if !prefs.Relay {
+			p.relay.stop()
+		} else if !prefs.Paused {
+			p.relay.start(p.ctx)
 		}
 	case "clipboard-access", "host-change-access":
 		if in.ID != "on" && in.ID != "off" {
@@ -480,7 +594,7 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "최대 16개 계정을 등록할 수 있습니다.", 400)
 			return
 		}
-		v := account{Secret: secret(32), Created: time.Now().Unix()}
+		v := account{Secret: secret(32), Created: time.Now().Unix(), DirectOnEnroll: true}
 		p.accounts = append(p.accounts, v)
 		if p.save() != nil {
 			p.accounts = p.accounts[:len(p.accounts)-1]
@@ -495,13 +609,14 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 			if verifier(v.Secret) != in.ID || v.ID == "" || v.Email == "" {
 				continue
 			}
-			previous := v.DirectID
-			v.DirectID = ""
+			previous := *v
 			if in.Action == "enable-direct" {
 				v.DirectID = v.ID
+			} else {
+				v.DirectID = ""
 			}
 			if err := p.save(); err != nil {
-				v.DirectID = previous
+				*v = previous
 				http.Error(w, "계정 설정을 저장하지 못했습니다.", 500)
 				return
 			}

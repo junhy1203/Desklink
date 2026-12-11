@@ -1,3 +1,5 @@
+export const languageHoldMs = 500;
+
 export const scans: Record<string, number> = {
   Escape: 1,
   Minus: 12,

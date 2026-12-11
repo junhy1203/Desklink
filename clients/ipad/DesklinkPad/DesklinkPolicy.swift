@@ -22,10 +22,16 @@ struct DesklinkOrigin: Equatable {
 
 enum DesklinkPolicy {
     static let home = URL(string: "https://desk.junhyuk.site/")!
-    static let portal = URL(string: "https://word.junhyuk.site/desklink-auth/")!
+    static let portal = URL(string: "https://desk.junhyuk.site/api/desk-auth/start")!
+    static let legacyPortal = URL(string: "https://word.junhyuk.site/desklink-auth/")!
     static let callbackScheme = "desklink-ipad-auth"
     static let homeOrigin = DesklinkOrigin(URLComponents(url: home, resolvingAgainstBaseURL: false)!)!
     static let portalOrigin = DesklinkOrigin(URLComponents(url: portal, resolvingAgainstBaseURL: false)!)!
+    static let legacyPortalOrigin = DesklinkOrigin(URLComponents(url: legacyPortal, resolvingAgainstBaseURL: false)!)!
+
+    static func isLoginPortal(_ url: URL) -> Bool {
+        (portalOrigin.owns(url) && url.path == portal.path) || (legacyPortalOrigin.owns(url) && url.path == legacyPortal.path)
+    }
 
     static func webLoginReturn(code: String) -> URL? {
         guard token(code), var result = URLComponents(url: home, resolvingAgainstBaseURL: false) else { return nil }
@@ -63,13 +69,17 @@ enum DesklinkPolicy {
     }
 
     static func loginURL(from url: URL, state: String) -> URL? {
-        guard portalOrigin.owns(url), url.path == portal.path, token(state),
+        let direct = portalOrigin.owns(url)
+        let challenge = direct ? "desk_challenge" : "challenge"
+        let switchKey = direct ? "desk_switch" : "switch"
+        guard isLoginPortal(url), token(state),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.fragment == nil, let items = components.queryItems,
-              let values = query(items, allowed: ["challenge", "switch"]),
-              token(values["challenge"]), values["switch"] == nil || values["switch"] == "1"
+              let values = query(items, allowed: direct ? [challenge, switchKey, "signup", "mode"] : [challenge, switchKey]),
+              token(values[challenge]), values[switchKey] == nil || values[switchKey] == "1",
+              !direct || (values["signup"] == "1" && values["mode"] == "desk-bridge")
         else { return nil }
-        components.queryItems = items + [URLQueryItem(name: "ipad", value: state)]
+        components.queryItems = items + [URLQueryItem(name: direct ? "desk_ipad" : "ipad", value: state)]
         return components.url
     }
 
