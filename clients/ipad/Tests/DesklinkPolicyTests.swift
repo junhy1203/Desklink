@@ -19,8 +19,12 @@ final class DesklinkPolicyTests: XCTestCase {
         let exact = URL(string: "https://word.junhyuk.site/desklink-auth/?challenge=\(code)&switch=1")!
         XCTAssertEqual(DesklinkPolicy.loginURL(from: exact, state: state)?.absoluteString,
                        exact.absoluteString + "&ipad=\(state)")
+        let direct = URL(string: "https://desk.junhyuk.site/api/desk-auth/start?desk_challenge=\(code)&signup=1&mode=desk-bridge")!
+        XCTAssertEqual(DesklinkPolicy.loginURL(from: direct, state: state)?.absoluteString,
+                       direct.absoluteString + "&desk_ipad=\(state)")
         for input in ["https://word.junhyuk.site.example/desklink-auth/?challenge=\(code)",
                       exact.absoluteString + "&challenge=\(state)", exact.absoluteString + "&ipad=\(state)",
+                      direct.absoluteString + "&desk_ipad=\(state)", direct.absoluteString + "&returnTo=external",
                       "https://word.junhyuk.site/desklink-auth/other?challenge=\(code)"] {
             XCTAssertNil(DesklinkPolicy.loginURL(from: URL(string: input)!, state: state))
         }
