@@ -1,0 +1,35 @@
+name: iPad keyboard and audio test build
+
+on:
+  push:
+    branches: [codex/ipad-audio-keys-20261211]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipad:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the iPad app and verify its policy
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          export DESKLINK_IPAD_BUILD_NUMBER="1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          bash clients/ipad/build.sh unsigned
+          xcrun swift test --package-path clients/ipad --scratch-path build/ipad/policy
+          (cd build/ipad && shasum -a 256 -c Desklink-iPadOS-unsigned.ipa.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Desklink-iPadOS-1.0.51-test-unsigned
+          path: |
+            build/ipad/Desklink-iPadOS-unsigned.ipa
+            build/ipad/Desklink-iPadOS-unsigned.ipa.sha256
+          if-no-files-found: error
