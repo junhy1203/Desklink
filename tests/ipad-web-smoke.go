@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/base64"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -60,7 +61,7 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	}
 	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if err := ws.ReadJSON(&request); err != nil {
-		return err
+		return fmt.Errorf("read viewer offer: %w", err)
 	}
 	pair := peersecurity.Direct("simulator")
 	if request.Version != 1 || request.SDP.Type != webrtc.SDPTypeOffer {
@@ -81,6 +82,12 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer peer.Close()
+	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		log.Print("simulator peer connection: ", state)
+	})
+	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
+		channel.OnOpen(func() { log.Print("simulator data channel open: ", channel.Label()) })
+	})
 	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
 		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
@@ -105,7 +112,7 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	select {
 	case <-gather:
 	case <-time.After(8 * time.Second):
-		return os.ErrDeadlineExceeded
+		return fmt.Errorf("gather simulator ICE candidates: %w", os.ErrDeadlineExceeded)
 	}
 	wire, _, err := pair.Seal(peersecurity.Description{SDP: peer.LocalDescription().SDP},
 		peersecurity.Context("answer", "local", false, pair.Pin, offerIV))
@@ -123,17 +130,19 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	}
 	ticker := time.NewTicker(time.Second / 30)
 	defer ticker.Stop()
-	timeout := time.After(40 * time.Second)
+	timeout := time.After(90 * time.Second)
+	samples := 0
 	for {
 		select {
 		case <-ticker.C:
 			if peer.ConnectionState() == webrtc.PeerConnectionStateConnected {
 				if err := track.WriteSample(media.Sample{Data: frame, Duration: time.Second / 30}); err != nil {
-					return err
+					return fmt.Errorf("send simulator video: %w", err)
 				}
+				samples++
 			}
 		case <-timeout:
-			return os.ErrDeadlineExceeded
+			return fmt.Errorf("simulator video expired after %d samples: %w", samples, os.ErrDeadlineExceeded)
 		}
 	}
 }
