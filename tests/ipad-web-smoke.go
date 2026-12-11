@@ -3,7 +3,6 @@ package main
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"log"
 	"net"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"desklink.local/server/peersecurity"
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -55,14 +55,19 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer ws.Close()
 	var request struct {
-		Code string
-		SDP  webrtc.SessionDescription
+		Version int
+		SDP     webrtc.SessionDescription
 	}
 	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if err := ws.ReadJSON(&request); err != nil {
 		return err
 	}
-	if request.Code != "simulator" {
+	pair := peersecurity.Direct("simulator")
+	if request.Version != 1 || request.SDP.Type != webrtc.SDPTypeOffer {
+		return ws.WriteJSON(map[string]string{"error": "invalid simulator offer"})
+	}
+	offer, offerIV, err := pair.Open(request.SDP.SDP, peersecurity.Context("offer", "local", false, pair.Pin, ""))
+	if err != nil {
 		return ws.WriteJSON(map[string]string{"error": "invalid simulator invite"})
 	}
 	if err := ws.WriteJSON(map[string]string{"pending": "simulator"}); err != nil {
@@ -86,7 +91,7 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	if _, err = peer.AddTrack(track); err != nil {
 		return err
 	}
-	if err := peer.SetRemoteDescription(request.SDP); err != nil {
+	if err := peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.SDP}); err != nil {
 		return err
 	}
 	answer, err := peer.CreateAnswer(nil)
@@ -102,11 +107,14 @@ func serveVideo(w http.ResponseWriter, r *http.Request) error {
 	case <-time.After(8 * time.Second):
 		return os.ErrDeadlineExceeded
 	}
-	message, err := json.Marshal(map[string]any{"answer": peer.LocalDescription()})
+	wire, _, err := pair.Seal(peersecurity.Description{SDP: peer.LocalDescription().SDP},
+		peersecurity.Context("answer", "local", false, pair.Pin, offerIV))
 	if err != nil {
 		return err
 	}
-	if err := ws.WriteMessage(websocket.TextMessage, message); err != nil {
+	if err := ws.WriteJSON(map[string]webrtc.SessionDescription{
+		"answer": {Type: webrtc.SDPTypeAnswer, SDP: wire},
+	}); err != nil {
 		return err
 	}
 	frame, err := base64.StdEncoding.DecodeString(greenFrame)

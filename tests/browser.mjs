@@ -1,16 +1,25 @@
 // Launches only loopback signaling. No saved desktop frames, credentials or browser profile.
 import { spawn, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "../clients/web/node_modules/playwright-core/index.mjs";
+async function adjustSlider(control, target, step = 1) {
+  const current = Number(await control.inputValue());
+  const key = target > current ? "ArrowRight" : "ArrowLeft";
+  for (let count = Math.abs(target - current) / step; count >= 1; count--) await control.press(key);
+}
 const root = fileURLToPath(new URL("../", import.meta.url));
 const host = spawn(
   process.env.DESK_HOST || path.join(root, "build/desklink.exe"),
   [
     "-listen",
     "127.0.0.1:0",
+    ...(process.env.DESK_CAPTURE_BACKEND ? ["-capture-backend", process.env.DESK_CAPTURE_BACKEND] : []),
+    ...(process.env.DESK_INPUT ? ["-input", process.env.DESK_INPUT] : []),
     ...(process.env.DESK_FFMPEG ? ["-ffmpeg", process.env.DESK_FFMPEG] : []),
+    ...(process.env.DESK_VIDEO_DIAGNOSTICS ? ["-video-diagnostics", process.env.DESK_VIDEO_DIAGNOSTICS] : []),
   ],
   { cwd: root, windowsHide: true },
 );
@@ -30,6 +39,15 @@ function messages(child) {
   };
 }
 host.stderr.pipe(process.stderr);
+let captureRefreshes = 0;
+host.stderr.on("data", chunk => {
+  captureRefreshes += (String(chunk).match(/receiver requested video refresh/g) ?? []).length;
+});
+const encoderStall = new Promise(resolve => {
+  host.stderr.on("data", chunk => {
+    if (chunk.includes("no complete video frame published before deadline")) resolve();
+  });
+});
 const next = messages(host);
 let browser, target, silentAudio;
 try {
@@ -42,6 +60,33 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ hasTouch: true });
+  // The Windows touch fixture also sends mouse presses through touch mode.
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("desklink.input"))
+      localStorage.setItem("desklink.input", JSON.stringify({mode: "direct"}));
+  });
+  if (process.env.DESK_SIGNAL_RESET) await page.addInitScript(() => {
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        window.deskSignal = this;
+      }
+    };
+  });
+  if (process.env.DESK_AV1_BENCH) await page.addInitScript(() => {
+    localStorage.setItem("desklink.quality", JSON.stringify({
+      version: 1, resolution: "native", fps: 90, mbps: 200, adaptive: false,
+      preset: 1, preferAV1: true, playoutDelayMs: 150
+    }));
+  });
+  if (process.env.DESK_KEYFRAME_BENCH) await page.addInitScript(() => {
+    const create = RTCPeerConnection.prototype.createDataChannel;
+    RTCPeerConnection.prototype.createDataChannel = function (label, options) {
+      const channel = create.call(this, label, options);
+      if (label === "quality") window.benchQuality = channel;
+      return channel;
+    };
+  });
   if(process.env.DESK_AUDIO_TEST) await page.addInitScript(()=>{
     const Peer=window.RTCPeerConnection;
     window.RTCPeerConnection=class extends Peer {constructor(...args){super(...args);window.testPeer=this;}};
@@ -49,8 +94,12 @@ try {
   page.setDefaultTimeout(20000);
   await page.goto("http://" + addr);
   await page.getByRole("button", { name: "설정", exact: true }).click();
-  await page.locator(".settings:not(.inputSettings):visible summary").click();
-  if (process.env.DESK_TEST_MBPS) await page.getByLabel(/목표 비트레이트/).filter({visible:true}).fill(process.env.DESK_TEST_MBPS);
+  if (process.env.DESK_STALL || process.env.DESK_MOTION_BENCH) {
+  }
+  if (process.env.DESK_TEST_MBPS) {
+    const bitrate = page.getByRole("slider", { name: /비트레이트 상한|목표 비트레이트/ }).filter({ visible: true });
+    await adjustSlider(bitrate, Math.max(10, Math.round(Number(process.env.DESK_TEST_MBPS) / 10) * 10), 10);
+  }
   await page
     .getByLabel("전송 해상도")
     .filter({ visible: true })
@@ -58,22 +107,19 @@ try {
   const connect = async (value) => {
     await page.getByRole("button", { name: "내 컴퓨터", exact: true }).click();
     await page.getByLabel("호스트 초대 코드").fill(value);
+    const requestStarted = performance.now();
     await page.getByRole("button", { name: "연결 요청" }).click();
+    return requestStarted;
   };
+  const invalidInvite = page.getByRole("status").filter({ hasText: "보안 초대 코드가 일치하지 않습니다" });
   await connect("invalid");
-  await page
-    .getByRole("status")
-    .filter({ hasText: "초대 코드가 만료" })
-    .waitFor();
+  await invalidInvite.waitFor();
   await connect(code);
   let id = (await next(/^REQUEST /)).split(" ")[1];
   host.stdin.write("deny " + id + "\n");
   await page.getByRole("status").filter({ hasText: "거절" }).waitFor();
   await connect(code);
-  await page
-    .getByRole("status")
-    .filter({ hasText: "초대 코드가 만료" })
-    .waitFor();
+  await invalidInvite.waitFor();
   let event, nx, ny, sw, sh;
   async function centerMouseOnTarget() {
     target.stdin.write("center\n");
@@ -90,22 +136,61 @@ try {
     [, nx, ny, sw, sh] = (await event(/^READY /)).split(" ").map(Number);
   }
   host.stdin.write("pair\n");
-  await connect((await next(/^PAIR /)).slice(5));
+  const requestStarted = await connect((await next(/^PAIR /)).slice(5));
   id = (await next(/^REQUEST /)).split(" ")[1];
   host.stdin.write("allow " + id + "\n");
   await page.waitForFunction(
     () => document.querySelector("video").videoWidth > 0,
   );
+  const firstVideoMs = Math.round(performance.now() - requestStarted);
   await page.getByRole("status").filter({ hasText: "연결됨" }).waitFor();
   const video = page.locator("video");
+  if (process.env.DESK_VIDEO_DIAGNOSTICS) {
+    let sample;
+    for (let tries = 0; tries < 12 && !sample; tries++) {
+      await page.waitForTimeout(500);
+      const lines = (await readFile(process.env.DESK_VIDEO_DIAGNOSTICS, "utf8")).trim().split("\n");
+      for (const line of lines.slice(0, -1)) {
+        const event = JSON.parse(line);
+        const values = event.values;
+        if (event.kind === "host" && values?.Generated > 0 && values.Sent > 0 &&
+            values.Viewer?.decoded > 0 && values.Viewer.packets > 0) {
+          sample = values;
+          break;
+        }
+      }
+    }
+    if (!sample) throw Error("Missing paired host and viewer video diagnostic counters");
+    console.log("PASS correlated video diagnostics", JSON.stringify(sample));
+  }
   async function lockGameMouse() {
-    await page.getByText("외부 장치 및 마우스", {exact:true}).evaluate(summary => {
-      if (!summary.parentElement.open) summary.click();
-    });
-    await page.getByRole("button", {name:"게임 마우스 고정",exact:true}).click();
+    const drawer = page.locator("#session-tools");
+    await drawer.getByRole("radio", {name:"입력", exact:true}).click();
+    await drawer.getByRole("radio", {name:"게임", exact:true}).click();
+    await drawer.getByRole("button", {name:"닫기", exact:true}).click();
     await page.waitForFunction(() => document.pointerLockElement === document.querySelector("video"));
   }
-  if(process.env.DESK_MONITOR_TEST){
+  if (process.env.DESK_SIGNAL_RESET) {
+    const before = await video.evaluate(v => {
+      window.deskSignal.close(4001, "test signaling interruption");
+      return v.getVideoPlaybackQuality().totalVideoFrames;
+    });
+    await page.waitForFunction(n =>
+      window.deskSignal.readyState === WebSocket.CLOSED &&
+      document.querySelector("video")?.getVideoPlaybackQuality().totalVideoFrames >= n + 60, before);
+    await page.getByRole("status").filter({ hasText: "연결됨" }).waitFor();
+    await page.close();
+    // Peer teardown must also release the admission slot with signaling gone.
+    const deadline = performance.now() + 5000;
+    while (true) {
+      host.stdin.write("pair\n");
+      const reply = await next(/^(PAIR |Session already pending or active)/);
+      if (reply.startsWith("PAIR ")) break;
+      if (performance.now() >= deadline) throw Error("Host kept disconnected peer after signaling reset");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    console.log("PASS signaling interruption preserved video and peer shutdown released the host");
+  } else if(process.env.DESK_MONITOR_TEST){
     const menu=page.getByRole("button",{name:"세션 설정",exact:true});
     const drawer=page.locator(".sessionDrawer");
     await menu.click();
@@ -163,30 +248,98 @@ try {
       if(await outputs.locator("option").evaluateAll((options,id)=>options.some(o=>o.value===id),original))await outputs.selectOption(original);
       await change(previous);
     }
+  }else if (process.env.DESK_PLAYBACK_RECOVERY) {
+    await video.evaluate(v => {
+      window.originalVideoTrack = v.srcObject.getVideoTracks()[0];
+      v.pause();
+    });
+    await page.waitForFunction(() => !document.querySelector("video").paused, null, {timeout:15000});
+    const before = await video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames);
+    await page.waitForFunction(n => {
+      const v = document.querySelector("video");
+      return v.srcObject.getVideoTracks()[0] === window.originalVideoTrack &&
+        v.getVideoPlaybackQuality().totalVideoFrames > n + 5;
+    }, before, {timeout:5000});
+    console.log("PASS playback resumed on the original WebRTC video track");
+    if (process.env.DESK_TEST_TOUCH_LOG) {
+      const touchLog = process.env.DESK_TEST_TOUCH_LOG;
+      const beforeTap = (await readFile(touchLog, "utf8")).length;
+      await video.tap();
+      const deadline = Date.now() + 3000;
+      while (!(await readFile(touchLog, "utf8")).slice(beforeTap).includes("TOUCH_UP")) {
+        if (Date.now() >= deadline) throw Error("Remote tap did not reach the test input helper after playback recovery");
+        await page.waitForTimeout(50);
+      }
+      console.log("PASS remote touch reached the host input helper after playback recovery");
+    }
+  }else if (process.env.DESK_INPUT_DESKTOP_BENCH) {
+    const notice = page.getByRole("status").filter({hasText:"호스트 PC에서 확인이 필요합니다"});
+    await notice.waitFor({state:"visible"});
+    const coversVideo = await notice.evaluate(element => {
+      const stage = element.parentElement.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(stage.x + stage.width / 2, stage.y + stage.height / 2));
+    });
+    if (!coversVideo) throw Error("Stale desktop remained interactive during a Windows desktop switch");
+    const before = await video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames);
+    await page.waitForFunction(n => document.querySelector("video").getVideoPlaybackQuality().totalVideoFrames >= n + 25,
+      before, {timeout:2000});
+    if (!(await notice.isVisible())) throw Error("Video did not advance while Windows input was blocked");
+    await notice.waitFor({state:"hidden"});
+    if (!(await page.getByRole("status").filter({hasText:"연결됨"}).count())) throw Error("Session did not remain connected");
+    console.log("PASS video advanced while Windows input was blocked and the same session stayed connected");
   }else if (process.env.DESK_MOTION_BENCH) {
     await page.getByRole("button",{name:"세션 설정",exact:true}).click();
     await page.getByRole("button",{name:"연결 품질",exact:true}).click();
     const rates=[];
-    const frames=await video.evaluate(async v=>{
-      const gaps=[];let prev=0;
+    const frames=await video.evaluate(async (v, requestKeyframes)=>{
+      const gaps=[], delay=[];let prev=0, requests=0;
       const started=performance.now();
       return new Promise(resolve=>{
-        const id=setTimeout(()=>resolve({frames:gaps.length,stalled:true}),25000);
-        function frame(now){
+        const refresh=requestKeyframes && setInterval(()=>{
+          if (window.benchQuality?.readyState !== "open") return;
+          window.benchQuality.send(JSON.stringify({width:0,height:0,fps:90,mbps:200,preset:1,
+            hideCursor:false,playoutDelayMs:150,refresh:true}));
+          requests++;
+        },1500);
+        const id=setTimeout(()=>{
+          clearInterval(refresh);
+          resolve({frames:gaps.length,stalled:true,requests});
+        },25000);
+        function frame(now, metadata){
           if(prev) gaps.push(now-prev);
           prev=now;
+          if (metadata.receiveTime !== undefined && metadata.expectedDisplayTime >= metadata.receiveTime)
+            delay.push(metadata.expectedDisplayTime - metadata.receiveTime);
           if(now-started<20000){v.requestVideoFrameCallback(frame);return;}
-          clearTimeout(id);gaps.sort((a,b)=>a-b);
-          resolve({frames:gaps.length,p95:gaps[Math.floor(gaps.length*.95)],max:gaps.at(-1)});
+          clearTimeout(id);
+          clearInterval(refresh);
+          gaps.sort((a,b)=>a-b);
+          delay.sort((a,b)=>a-b);
+          resolve({frames:gaps.length,p95:gaps[Math.floor(gaps.length*.95)],max:gaps.at(-1),
+            displayDelayP95:delay[Math.floor(delay.length*.95)],requests});
         }
         v.requestVideoFrameCallback(frame);
       });
-    });
+    }, Boolean(process.env.DESK_KEYFRAME_BENCH));
+    if (process.env.DESK_AV1_BENCH && process.env.DESK_EXPECT_CODEC) {
+      await page.waitForFunction(codec => document.querySelector(".controls")?.textContent.includes(codec), process.env.DESK_EXPECT_CODEC);
+    }
     for(let i=0;i<3;i++){rates.push(await page.locator(".controls").innerText());await page.waitForTimeout(1000);}
-    console.log("High motion",JSON.stringify({frames,rates,loss:await page.locator(".diagnostics p").first().innerText()}));
+    console.log("High motion",JSON.stringify({firstVideoMs,frames,rates,captureRefreshes,loss:await page.locator(".diagnostics p").first().innerText()}));
+    if (process.env.DESK_KEYFRAME_BENCH && (frames.requests < 5 ||
+        Boolean(process.env.DESK_EXPECT_CAPTURE_REFRESH) !== (captureRefreshes > 0)))
+      throw Error("Periodic keyframe requests caused unexpected capture behavior");
     const throughput=rates.map(s=>Number(s.match(/^(\d+(?:\.\d+)?) Mbps$/m)?.[1]||0));
-    if(frames.stalled || frames.frames<900 || frames.p95>75 || frames.max>300 ||
-      Math.max(...throughput)<Number(process.env.DESK_TEST_MBPS)*0.5)throw Error("High-motion playback below target");
+    if (frames.stalled || frames.frames < 900 || frames.p95 > 75 || frames.max > 300)
+      throw Error("Playback below target");
+    if (process.env.DESK_FIXED_FPS_BENCH) {
+      const expected = Number(process.env.DESK_FIXED_FPS_BENCH);
+      const received = rates.map(s => Number(s.match(/^(\d+) FPS$/m)?.[1] || 0));
+      if (received.some(fps => Math.abs(fps - expected) > 2))
+        throw Error("Decoded FPS drifted from the configured cadence: " + received.join(", "));
+    } else if (Math.max(...throughput) < Number(process.env.DESK_TEST_MBPS) * 0.5) {
+      throw Error("High-motion playback below target bitrate");
+    }
   } else if (process.env.DESK_BENCH) {
     const result = await video.evaluate(
       async (v, { nx, ny, sw, sh }) => {
@@ -274,6 +427,25 @@ try {
       throw Error("Desktop clock stopped changing on the received video");
     await page.close();
   } else {
+    if (process.env.DESK_STALL && !event) {
+      const before = await video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames);
+      await page.waitForFunction(n => document.querySelector("video").getVideoPlaybackQuality().totalVideoFrames >= n + 8, before);
+      const start = Date.now();
+      execFileSync("python", ["-c",
+        "import psutil,sys; children=[p for p in psutil.Process(int(sys.argv[1])).children() if p.name().lower()=='ffmpeg.exe']; assert len(children)==1; children[0].suspend()",
+        String(host.pid)], { windowsHide: true });
+      let timer;
+      try {
+        await Promise.race([encoderStall, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Host did not detect the stalled encoder")), 3000);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+      const frozen = await video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames);
+      await page.waitForFunction(n => document.querySelector("video").getVideoPlaybackQuality().totalVideoFrames >= n + 8, frozen, { timeout: 4000 });
+      console.log("PASS watchdog resumed video after live encoder suspension in", Date.now() - start, "ms");
+    }
     if (process.env.DESK_RECOVERY) {
       // Select only the encoder belonging to this freshly spawned test host.
       const script = `$p=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=${host.pid} AND Name='ffmpeg.exe'"); if($p.Count -ne 1){exit 2}; Stop-Process -Id $p[0].ProcessId`;
@@ -397,10 +569,10 @@ try {
       if(process.env.DESK_STALL){
         // Suspend only this test host's encoder, leaving real SendInput and WebRTC active.
         execFileSync("python",["-c","import psutil,sys; children=[p for p in psutil.Process(int(sys.argv[1])).children() if p.name().lower()=='ffmpeg.exe']; assert len(children)==1; children[0].suspend()",String(host.pid)],{windowsHide:true});
-        await page.waitForFunction(()=>document.querySelector(".streamState").textContent==="새 프레임 대기");
         const start=Date.now();
+        const nextColor = await video.evaluate(v => v.dataset.patch === "green" ? "blue" : "green");
         await video.tap({position});await event(/^TOUCH_DOWN$/);await event(/^TOUCH_UP$/);
-        await page.waitForFunction(()=>document.querySelector("video").dataset.patch==="green",null,{timeout:10000});
+        await page.waitForFunction(color => document.querySelector("video").dataset.patch === color, nextColor, {timeout:4000});
         console.log("Frozen encoder: touch reached Windows and changed pixels returned in",Date.now()-start,"ms");
       }
       await page.keyboard.down("a");
@@ -419,21 +591,26 @@ try {
         "with wave.open(b,'wb') as w: w.setparams((2,2,48000,0,'NONE','')); w.writeframes(bytes(48000*4*15))",
         "winsound.PlaySound(b.getvalue(), winsound.SND_MEMORY)"
       ].join("\n")],{windowsHide:true});
-      const sound=page.getByRole("button",{name:"소리",exact:true});
-      await sound.click();
+      const sound=page.getByRole("button",{name:"원격 오디오",exact:true,pressed:true});
+      await sound.waitFor();
       await page.waitForFunction(async()=>[...(await window.testPeer.getStats()).values()].some(r=>r.type==="inbound-rtp" && r.kind==="audio" && r.packetsReceived>15));
       await sound.click();
       console.log("PASS WASAPI loopback to browser Opus RTP");
     }
-    const input = page.locator(".sessionDrawer .inputSettings");
-    await input.locator("summary").click();
-    await input.getByLabel("포인터 모드").selectOption("view");
-    if (await input.getByLabel("키보드 입력 전달").isEnabled())
-      throw Error("view-only keyboard control active");
-    await input.getByLabel("포인터 모드").selectOption("pad");
-    await input.getByLabel(/포인터 감도/).fill("2");
+    const drawer = page.locator("#session-tools");
+    await drawer.getByRole("radio", {name:"입력", exact:true}).click();
+    const mode = name => drawer.getByRole("radio", {name, exact:true});
+    if (await mode("커서").count()) throw Error("Removed cursor mode is still available");
+    await mode("보기 전용").click();
+    const inputSettings = drawer.locator('summary[aria-label="고급 입력 설정"]');
+    await inputSettings.click();
+    if (await drawer.getByRole("radio", {name:"물리 키", exact:true}).count())
+      throw Error("view-only keyboard settings active");
+    await mode("게임").click();
+    const sensitivity = drawer.getByRole("slider", {name:"터치 시점 감도", exact:true});
+    await adjustSlider(sensitivity, 200, 5);
     if (event && process.env.DESK_GAME_INPUT) {
-      await input.getByLabel("포인터 모드").selectOption("direct");
+      await mode("터치").click();
       await page.getByRole("button", {name:"닫기",exact:true}).click();
       const box = await video.boundingBox();
       const x = box.x + targetPosition.x, y = box.y + targetPosition.y;
@@ -463,8 +640,7 @@ try {
       await page.getByRole("button", {name:"세션 설정",exact:true}).click();
       console.log("PASS PT_PEN, locked relative WM_INPUT and chorded left/right buttons");
     }
-    await input.getByLabel("포인터 모드").selectOption("direct");
-    await input.locator("summary").click();
+    await mode("터치").click();
     const tune = page.locator(".stage .settings:not(.inputSettings)");
     await page.getByRole("button", { name: "디스플레이", exact: true }).click();
     const quality = tune.filter({hasText:"화질 및 프레임 설정"});
@@ -511,7 +687,6 @@ try {
     }
     // A held key must be released even when the viewing tab vanishes.
     if (event) {
-      await page.getByRole("button",{name:"커서",exact:true}).click();
       await lockGameMouse();
       await centerMouseOnTarget();
       await page.mouse.down();

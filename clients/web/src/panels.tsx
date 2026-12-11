@@ -1,103 +1,37 @@
-import "./panels.css";
-import type { Options } from "./cloud";
-const qualityProfiles = [
-  { name: "문서 작업", resolution: "native", fps: 30, mbps: 16, preset: 3 },
-  { name: "빠른 조작", resolution: "auto", fps: 60, mbps: 18, preset: 1 },
-  { name: "데이터 절약", resolution: "1280x720", fps: 30, mbps: 4, preset: 2 },
+import { defaultCodec, iPadViewer, minBitrateMbps, maxBitrateMbps, maxPlayoutDelayMs, type Options } from "./cloud";
+import { DockDetails, ScrubField, Segments } from "./dock-ui";
+import type { ReactNode } from "react";
+
+export const transmissionResolutions = [
+  ["auto", "수신 기기에 맞춤"], ["native", "호스트 원본"], ["1280x720", "720p"],
+  ["1920x1080", "1080p"], ["2360x1640", "2360 × 1640"], ["2560x1440", "1440p"], ["3840x2160", "4K"],
 ] as const;
-export function QualityPanel({
-  value,
-  onChange,
-  forceHideCursor = false,
-}: {
-  value: Options;
-  onChange: (v: Options) => void;
-  forceHideCursor?: boolean;
+
+export function ResolutionSetting({ value, change }: { value: string; change: (next: string) => void }) {
+  return <label className="dockSetting">전송 해상도<select value={value} onChange={event => change(event.target.value)}>
+    {transmissionResolutions.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+  </select></label>;
+}
+
+export function QualityPanel({ value, onChange, showResolution = true, children }: {
+  value: Options; onChange: (v: Options) => void; showResolution?: boolean; children?: ReactNode;
 }) {
-  return (
-    <details className="settings">
-      <summary>화질 및 프레임 설정</summary>
-      <div className="profilePicker" aria-label="전송 프로필">
-        {qualityProfiles.map(({name, ...profile}) => (
-          <button key={name} aria-pressed={value.resolution === profile.resolution && value.fps === profile.fps && value.mbps === profile.mbps && value.preset === profile.preset}
-            onClick={() => onChange({...value, ...profile})}>{name}</button>
-        ))}
-      </div>
-      <div className="settingsGrid">
-        <label>
-          전송 해상도
-          <select
-            value={value.resolution}
-            onChange={(e) => onChange({ ...value, resolution: e.target.value })}
-          >
-            {[
-              ["auto", "수신 기기에 맞춤"],
-              ["native", "호스트 원본"],
-              ["1280x720", "720p"],
-              ["1920x1080", "1080p"],
-              ["2560x1440", "1440p"],
-              ["3840x2160", "4K"],
-            ].map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          프레임 제한
-          <select
-            value={value.fps}
-            onChange={(e) => onChange({ ...value, fps: +e.target.value })}
-          >
-            {[15, 24, 30, 45, 60, 90, 120].map((v) => (
-              <option key={v} value={v}>
-                {v} FPS
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          목표 비트레이트 · {value.mbps} Mbps
-          <input
-            type="range"
-            min="1"
-            max="500"
-            value={value.mbps}
-            onChange={(e) => onChange({ ...value, mbps: +e.target.value })}
-          />
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={value.adaptive}
-            onChange={(e) => onChange({ ...value, adaptive: e.target.checked })}
-          />
-          회선 상태에 맞춰 비트레이트 자동 조절
-        </label>
-        <label>
-          인코더 프리셋
-          <select
-            value={value.preset}
-            onChange={(e) => onChange({ ...value, preset: +e.target.value })}
-          >
-            <option value="1">P1 · 속도 우선</option>
-            <option value="2">P2 · 균형</option>
-            <option value="3">P3 · 화질 우선</option>
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={!forceHideCursor && !value.hideCursor}
-            disabled={forceHideCursor}
-            onChange={(e) =>
-              onChange({ ...value, hideCursor: !e.target.checked })
-            }
-          />{" "}
-          호스트 커서 표시
-        </label>
-      </div>
-    </details>
-  );
+  const codecs = iPadViewer ? [["auto","자동"],["h264","H.264"],["h265","H.265"],["av1","AV1"]] as const
+    : [["auto","자동"],["h264","H.264"],["av1","AV1"]] as const;
+  return <>
+    {showResolution && <ResolutionSetting value={value.resolution} change={resolution => onChange({...value, resolution})}/>}
+    <div className="dockNumbers">
+      <ScrubField label="프레임 상한" unit="FPS" value={value.fps} min={15} max={120} step={5} change={fps => onChange({...value, fps})}/>
+      <ScrubField label="목표 비트레이트" unit="Mbps" value={value.mbps} min={minBitrateMbps} max={maxBitrateMbps} step={10} change={mbps => onChange({...value, mbps})}/>
+    </div>
+    {children}
+    <DockDetails title="고급 영상 설정" iconOnly>
+      <ScrubField label="재생 지연 상한" unit="ms" value={value.playoutDelayMs} min={0} max={maxPlayoutDelayMs} step={10}
+        change={playoutDelayMs => onChange({...value, playoutDelayMs})}/>
+      <Segments label="코덱 · 다음 연결부터 적용" options={codecs} value={value.codec ?? defaultCodec(value)}
+        change={codec => onChange({...value, codec, preferHEVC:codec === "auto" || codec === "h265", preferAV1:codec === "av1"})}/>
+      <ScrubField label="인코더 프리셋" unit="" min={1} max={3} value={value.preset}
+        stops={["P1 · 속도","P2 · 균형","P3 · 화질"]} change={preset => onChange({...value, preset})}/>
+    </DockDetails>
+  </>;
 }

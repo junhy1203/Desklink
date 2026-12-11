@@ -2,15 +2,23 @@
 
 ## Google 계정으로 시작
 
-Windows에서는 [Desklink 설치·업데이트 MSI](https://word.junhyuk.site/desklink/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 Windows 작업 스케줄러에 즉시 실행되는 로그온 작업을 등록한다. 로그인한 계정이 화면을 잠가도 호스트는 계속 실행된다. 재부팅 후 첫 로그인과 Windows 보안 화면은 운영체제가 처리한다.
+Windows에서는 [Desklink 설치·업데이트 MSI](https://desk.junhyuk.site/Desklink-Windows.msi)를 실행하고 시작 메뉴의 **Desklink → Google 계정 추가 → 이 PC 등록**을 선택한다. MSI는 사용자별 프로그램 폴더에 설치하고 Windows 작업 스케줄러에 즉시 실행되는 로그온 작업을 등록한다. 로그인한 계정이 화면을 잠가도 호스트는 계속 실행된다. 재부팅 후 첫 로그인과 Windows 보안 화면은 운영체제가 처리한다.
 
-웹·Android·iPhone·iPad에서 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인한 뒤 온라인 PC의 **연결**을 누른다. 호스트에서 **허용**하면 화면이 열린다. 이미 연결 중이면 최대 두 기기까지 **함께 보기**를 선택할 수 있다. 각 뷰어는 영상 품질과 표시할 모니터를 따로 설정할 수 있다. [계정 및 영상 설정](docs/google-connect.md)
+관리자 권한으로 실행 중인 앱이나 프로그램 제거 마법사를 원격 조작하려면 호스트도 관리자 권한으로 실행해야 한다. 관리자 전용 설치본이 있는 PC에서는 알림 영역의 Desklink 메뉴에서 실행 중인 호스트를 종료한 뒤, Program Files 아래에 준비된 관리자 설치본의 `DesklinkHost.exe`를 **관리자 권한으로 실행**한다. 알림 영역에 **Desklink (관리자)**가 표시되면 다시 연결한다.
 
-iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드와 서명, 설치 방법은 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다.
+관리자 설치본의 기본 제어 연결에서는 Windows 콘솔에 뜬 UAC 동의 창을 보고 **예** 또는 **아니요**를 직접 누를 수 있다. 키보드로 자격 증명을 입력하거나 Windows 잠금을 해제할 때는 호스트 PC에서 직접 조작한다. UAC 창이 닫히고 일반 화면의 새 영상이 도착하면 같은 연결에서 원격 입력을 재개한다.
+
+웹·Android·iPhone·iPad에서 [Desklink](https://desk.junhyuk.site/)에 같은 Google 계정으로 로그인한 뒤 온라인 PC의 **연결**을 누른다. PC에서 계정의 바로 연결을 허용하면 화면이 즉시 열린다. 이미 연결 중이면 최대 두 기기까지 **함께 보기**를 선택할 수 있다. 각 뷰어는 영상 품질과 표시할 모니터를 따로 설정할 수 있다. [계정 및 영상 설정](docs/google-connect.md)
+
+호스트와 뷰어를 함께 업데이트한다. 기존 PC 등록은 유지되며 승인 없이 연결하려면 Windows 호스트의 계정 설정에서 **이 계정은 PC 승인 없이 바로 연결**을 켠다. iPhone과 iPad 앱은 WebKit으로 웹과 같은 화면을 표시한다. 빌드와 서명, 설치 방법은 [iOS 빌드](docs/IPADOS_BUILD.md), [서명](docs/IPADOS_SIGNING.md), [설치](docs/IPADOS_INSTALL.md)에 정리되어 있다.
 
 ## GitHub 릴리스
 
-`main`의 검증된 커밋에 `vMAJOR.MINOR.PATCH` 태그를 푸시하면 설치 파일 워크플로가 Windows MSI, Android APK 및 SHA-256 목록을 같은 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 첨부한다. Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
+`server/VERSION`에서 릴리스 번호를 올린다. 웹과 Windows 호스트, iPad 빌드가 이 값을 읽는다. `main`의 검증된 커밋에 같은 버전으로 `vMAJOR.MINOR.PATCH` 태그를 푸시하면, Windows MSI·Android APK·iPad 무서명 IPA·웹 ZIP이 모두 준비된 뒤 체크섬과 함께 하나의 [GitHub Release](https://github.com/junhy1203/Desklink/releases)에 게시된다.
+
+운영 배포에는 같은 릴리스의 웹 ZIP과 Windows 설치·업데이트 파일을 사용한다. 공개 접속기가 배포한 웹 자산 및 Windows 다운로드를 제공하는지 확인하고, iPad 앱의 연결 진단에서 앱·웹·호스트 버전을 대조한다. iPad 무서명 IPA는 설치 전에 서명한다.
+
+Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_ANDROID_STORE_PASSWORD`, `DESKLINK_ANDROID_KEY_PASSWORD` 시크릿을 사용한다. 별칭은 `DESKLINK_ANDROID_KEY_ALIAS` 변수로 지정하며 기본값은 `desklink`다. 기존 앱에서 업데이트하려면 앞서 배포한 APK와 같은 서명 키를 유지한다.
 
 ## 이 PC에서 시작
 
@@ -59,7 +67,7 @@ Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호�
 ```powershell
 cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64 -DDESKLINK_TEST_TARGET=ON
 cmake --build build/native --config Release
-Copy-Item build/native/Release/desk-input.exe,build/native/Release/input-target.exe build
+Copy-Item build/native/Release/desk-input.exe,build/native/Release/desk-capture.exe,build/native/Release/input-target.exe build
 .\infrastructure\build-dashboard.ps1
 Push-Location server
 go build -o ../build/desklink.exe .
@@ -104,7 +112,7 @@ Remove-Item Env:DESK_RECOVERY
 
 ## 구현 경로와 범위
 
-FFmpeg의 Windows Graphics Capture가 D3D11 표면을 NVENC에 전달한다. Go 호스트가 파이프로 H.264 프레임을 받고 RTP 패킷으로 나누어 Pion DTLS-SRTP로 전송한다. 브라우저는 영상의 비율과 회전을 반영해 입력 좌표를 변환한다. Windows 호스트는 마우스·키보드에 SendInput, 직접 멀티터치에 InjectTouchInput, 오디오에 WASAPI 루프백을 사용한다. 세션이 끝나면 키, 버튼, 터치 접촉과 가상 게임패드를 해제한다.
+Windows 호스트는 AV1 연결에서 `desk-capture.exe`가 있으면 네이티브 캡처를 우선 사용한다. 시작 또는 실행 중 문제가 생기면 같은 품질 설정으로 FFmpeg 캡처를 사용한다. `-capture-backend auto`는 H.264에도 네이티브 경로를 사용하고, `-capture-backend ffmpeg`는 FFmpeg를 지정한다. 네이티브 경로는 Windows Graphics Capture에서 가장 최근 프레임을 가져와 D3D11에서 변환하고 NVENC로 인코딩한다. 브라우저가 키프레임을 요청하면 실행 중인 인코더에서 IDR을 생성한다. Go 호스트는 영상 프레임을 RTP 패킷으로 나누어 Pion WebRTC로 전송한다. 브라우저는 영상의 비율과 회전을 반영해 입력 좌표를 변환한다. Windows 호스트는 마우스·키보드에 SendInput, 직접 멀티터치에 InjectTouchInput, 오디오에 WASAPI 루프백을 사용한다. 세션이 끝나면 키, 버튼, 터치 접촉과 가상 게임패드를 해제한다.
 
 연결 중 설정과 게임 입력은 [사용 안내](docs/google-connect.md), StarDesk 기능별 대응 범위는 [비교 기록](docs/installed-app-comparison.md)에 정리했다. 성능 수치와 재현 절차는 [터치 및 고속 영상 검증](benchmarks/touch-stream.md), 메시지 형식은 [공통 프로토콜](shared/protocol.md)을 참고한다.
 

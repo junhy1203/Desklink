@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Desklink · 도크 체험판</title>
+<style>
+  :root {
+    font-family: 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+    --bg: #eff1f7; --surface: #fff; --surface-tint: #f5f6fa; --line: #dce0eb;
+    --ink: #222741; --muted: #5b647c; --accent: #444ba4; --selection: #e8eafb;
+    --rail: #242941; --rail-text: #dce0f1; --good: #19694f; --danger: #9a3947;
+    --chrome: #f9faff; --tint: #e9ebf9; --panel-card: #f3f6fa; --panel-heading: #edf1f7;
+    --panel-edge: #ccd3df; --fold-tint: #eaf0f8; --focus: #6169d2; --hover-line: #a8afd0;
+    --accent-ink: #fff; --accent-hover: #363c90; --switch-track: #b2b9ca; --switch-thumb: #fff; --warning: #845513;
+    --ease: cubic-bezier(.2,.75,.25,1);
+    color: var(--ink); background: var(--bg); font-variant-numeric: tabular-nums; color-scheme: light;
+  }
+  :root[data-theme='dark'] {
+    --bg: #141824; --surface: #202535; --surface-tint: #282f43; --line: #3b455c;
+    --ink: #eef1fa; --muted: #b5bfd4; --accent: #b5beff; --selection: #343e67;
+    --rail: #1a2032; --good: #91dbc0; --danger: #ffabb6;
+    --chrome: #1b2130; --tint: #2a324d; --panel-card: #242a3b; --panel-heading: #2d354a;
+    --panel-edge: #444f69; --fold-tint: #323a52; --focus: #aeb9ff; --hover-line: #7b89b0;
+    --accent-ink: #181e3a; --accent-hover: #c5cdff; --switch-track: #68748e; --switch-thumb: #fff; --warning: #f4ca87;
+    color-scheme: dark;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  * { scrollbar-width: none; }
+  *::-webkit-scrollbar { display: none; }
+  body { margin: 0; }
+  body.in-session { overflow: hidden; }
+  h1,h2,h3,p,figure { margin: 0; }
+  button, input, select, textarea { font: inherit; }
+  button, a, summary, .option-buttons, .option-button, .option-button input { -webkit-tap-highlight-color: transparent; }
+  button { cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  svg { width: 18px; height: 18px; flex: none; display: inline-block; vertical-align: middle; }
+  .logo { width: 32px; height: 32px; }
+  .mono { font-family: 'Cascadia Mono', Consolas, monospace; }
+  .small { color: var(--muted); font-size: .8125rem; }
+  .quiet { color: var(--muted); }
+  .line { display: flex; align-items: center; gap: 8px; }
+  .spread { justify-content: space-between; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .stack { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  .copy { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; color: var(--good); font-size: .8125rem; font-weight: 650; white-space: nowrap; }
+  .tag::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .tag.wait { color: var(--warning); }
+  .tag.idle { color: var(--muted); }
+  .button {
+    display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 40px;
+    padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+    color: var(--ink); background: var(--surface); font-weight: 650; font-size: .875rem; line-height: 1.35; text-align: center;
+    transition: background-color 160ms var(--ease), border-color 160ms var(--ease), transform 160ms var(--ease), color 160ms var(--ease);
+  }
+  .button:hover { background: var(--surface-tint); border-color: var(--hover-line); }
+  .button:active, .rail-link:active, .mode:active, .tool-button:active { transform: scale(.96); }
+  .button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .button.danger { color: var(--danger); }
+  .button.icon-only { width: 40px; padding: 0; }
+  .button[aria-busy='true'] { cursor: wait; }
+  .tile { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 9px; background: var(--selection); color: var(--accent); flex: none; }
+  .tile svg { width: 21px; height: 21px; }
+  .shell { display: grid; grid-template: 64px minmax(0,1fr) / 74px minmax(0,1fr); min-height: 100dvh; }
+  .rail { grid-row: 1 / -1; display: flex; align-items: center; flex-direction: column; gap: 8px; padding: 16px 6px; background: var(--rail); color: var(--rail-text); }
+  .rail-brand { display: grid; place-items: center; width: 44px; height: 40px; margin-bottom: 16px; border-radius: 8px; }
+  .rail nav { display: grid; justify-items: center; gap: 5px; width: 100%; }
+  .rail-link { display: grid; place-items: center; align-content: center; gap: 4px; width: 100%; min-height: 52px; border-radius: 9px; text-align: center; padding: 4px 1px; color: inherit; font-size: .625rem; line-height: 1.25; transition: background-color 180ms var(--ease), color 180ms var(--ease), transform 160ms var(--ease); }
+  .rail-link:hover, .rail-brand:hover { background: #343c5a; color: white; }
+  .rail-link[aria-current='page'] { background: #414967; color: white; }
+  .rail-foot { margin-top: auto; }
+  .avatar { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: #39425f; border: 1px solid #586182; color: #f0f1fa; font-size: .75rem; font-weight: 700; }
+  .top { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 28px; border-bottom: 1px solid var(--line); background: var(--chrome); }
+  .wordmark { font-weight: 700; font-size: 1.125rem; letter-spacing: -.025em; }
+  .modes { display: flex; gap: 4px; border: 1px solid var(--line); border-radius: 9px; padding: 3px; background: var(--bg); }
+  .mode { text-align: center; line-height: 1.3; padding: 6px 12px; border: 1px solid transparent; border-radius: 6px; color: var(--muted); font-size: .8125rem; white-space: nowrap; transition: background-color 180ms var(--ease), color 180ms var(--ease), transform 160ms var(--ease); }
+  .mode:hover { background: var(--surface-tint); color: var(--ink); }
+  .mode[aria-current='true'] { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 650; }
+  .workspace { width: 100%; max-width: 1240px; margin-inline: auto; padding: 40px 40px 48px; min-width: 0; animation: page-in 270ms var(--ease) both; }
+  .page-head { margin-bottom: 24px; display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+  .page-head h1 { font-size: clamp(28px, 4vw, 43px); letter-spacing: -.06em; line-height: 1.15; font-weight: 680; }
+  .page-head p { color: var(--muted); margin-top: 8px; font-size: .875rem; line-height: 1.55; }
+  h2 { font-size: 1.0625rem; letter-spacing: -.02em; }
+  h3 { font-size: .875rem; }
+  .dash-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(248px, 1fr); align-items: start; gap: 16px; }
+  .detail-page { max-width: 780px; }
+  .settings-anchor { scroll-margin-top: 16px; }
+  .card { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  .pad { padding: 16px; }
+  .card-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .device { overflow: hidden; }
+  .device-preview { height: clamp(200px, 28vw, 338px); background: #ced8cc; position: relative; isolation: isolate; }
+  .device-preview canvas, .remote-picture { width: 100%; height: 100%; display: block; object-fit: cover; }
+  .map-label { position: absolute; bottom: 12px; left: 12px; background: #f5f0e6; color: #35483e; border: 1px solid #6f7a6966; padding: 5px 8px; border-radius: 4px; font-size: .6875rem; }
+  .device-info { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px; }
+  .device-info h2 { font-size: 1.25rem; }
+  .device-meta { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+  .device-meta .small { line-height: 1.35; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .row:last-child { padding-bottom: 0; }
+  .row > svg { color: var(--muted); }
+  .row.end { justify-content: space-between; }
+  .row strong { font-size: .875rem; }
+  .shortcut { display: flex; align-items: center; gap: 8px; width: 100%; background: var(--surface); border: 0; border-top: 1px solid var(--line); padding: 12px 4px; text-align: left; color: var(--ink); border-radius: 0; transition: background-color 160ms var(--ease); }
+  .shortcut:hover { background: var(--surface-tint); }
+  .shortcut > svg:first-child { color: var(--accent); }
+  .shortcut > svg:last-child { color: var(--muted); margin-left: auto; width: 14px; transition: transform 160ms var(--ease); }
+  .shortcut:hover > svg:last-child { transform: translateX(2px); }
+  .shortcut strong { font-size: .875rem; }
+  .shortcut:last-child { padding-bottom: 8px; }
+  .section-text { color: var(--muted); font-size: .875rem; line-height: 1.6; }
+  .filter { display: flex; align-items: center; gap: 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); max-width: 279px; }
+  .filter:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .filter input { min-width: 0; width: 100%; border: 0; background: transparent; padding: 9px 0; outline: none; color: var(--ink); font-size: .875rem; }
+  .reset { background: none; border: 0; color: var(--accent); }
+  .fields { display: grid; gap: 12px; }
+  .field { display: grid; gap: 6px; font-size: .875rem; color: var(--ink); }
+  .field > span { font-weight: 650; }
+  .field :is(input, select, textarea), .row select { width: 100%; min-width: 0; min-height: 38px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-tint); color: var(--ink); }
+  .row select { width: auto; max-width: 50%; }
+  .field textarea { min-height: 90px; resize: vertical; }
+  .scrub-hint { margin-top: -4px; }
+  .scrub-control { min-height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-tint); cursor: ns-resize; touch-action: none; }
+  .scrub-control:hover { border-color: var(--hover-line); }
+  .scrub-control:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--selection); }
+  .field .scrub-input { appearance: textfield; flex: 1; padding: 0; min-height: 38px; border: 0; outline: 0; background: transparent; font-variant-numeric: tabular-nums; font-weight: 650; cursor: inherit; }
+  .field .scrub-input:focus { cursor: text; }
+  .scrub-input::-webkit-inner-spin-button, .scrub-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+  .scrub-control > svg { color: var(--muted); width: 15px; height: 15px; }
+  .options { margin: 0; padding: 0; border: 0; min-inline-size: 0; font-size: .875rem; }
+  .options legend { margin-bottom: 6px; padding: 0; font-weight: 650; }
+  .option-buttons {
+    --segment-gap: 4px; --segment-inset: 0px;
+    position: relative; isolation: isolate; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+    gap: var(--segment-gap); padding: var(--segment-inset); border-radius: 8px; background: var(--surface-tint);
+    touch-action: pan-y;
+  }
+  .option-buttons::before {
+    content: ''; position: absolute; pointer-events: none; top: var(--segment-inset); bottom: var(--segment-inset); left: var(--segment-inset);
+    width: calc((100% - 2 * var(--segment-inset) - (var(--segment-count) - 1) * var(--segment-gap)) / var(--segment-count));
+    transform: translateX(calc(var(--segment-index) * (100% + var(--segment-gap))));
+    border-radius: 7px; background: var(--selection); border: 1px solid var(--accent);
+    transition: transform 190ms var(--ease);
+  }
+  .option-buttons[data-dragging]::before { transition: none; }
+  .option-buttons[data-dragging] .option-button input { cursor: grabbing; }
+  .option-button { display: grid; min-width: 0; position: relative; z-index: 1; }
+  .option-button input { position: absolute; inset: 0; min-height: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .option-button span { display: grid; place-items: center; padding: 6px 3px; min-height: 40px; border: 1px solid var(--line); border-radius: 7px; text-align: center; font-size: .75rem; font-weight: 600; transition: color 160ms var(--ease); }
+  .option-button input:checked + span { color: var(--accent); }
+  .option-button input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .inline-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  .inline-fields > :is(label,fieldset) { flex: 1 1 108px; }
+  .inline-fields select { width: 100%; min-height: 36px; padding: 6px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--surface); font: inherit; font-size: .8125rem; }
+  details .fields, details .actions { margin-top: 10px; }
+  .switch { appearance: none; flex: none; width: 34px; height: 20px; border-radius: 12px; margin: 0; border: 0; padding: 3px; background: var(--switch-track); cursor: pointer; display: flex; align-items: center; transition: background-color 170ms var(--ease); }
+  .switch::after { content: ''; display: block; width: 14px; height: 14px; background: var(--switch-thumb); border-radius: 50%; transform: translateX(0); transition: transform 170ms var(--ease); }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::after { transform: translateX(14px); background: var(--accent-ink); }
+  .tint { background: var(--tint); }
+  .logs { list-style: none; padding: 0; margin: 0; }
+  .logs time { min-width: 46px; color: var(--muted); }
+  .logs .row { font-size: .875rem; }
+  .steps { padding-left: 22px; margin-bottom: 0; color: var(--muted); line-height: 1.65; }
+  .steps li + li { margin-top: 8px; }
+  .empty { text-align: center; display: grid; gap: 8px; justify-items: center; padding: 28px 16px; }
+  details { border-top: 1px solid var(--line); padding: 12px 0; }
+  details summary { cursor: pointer; font-weight: 650; font-size: .875rem; }
+  details p { margin-top: 8px; }
+  @media (prefers-reduced-motion: no-preference) {
+    @supports selector(details::details-content) and (interpolate-size: allow-keywords) {
+      details { interpolate-size: allow-keywords; }
+      details::details-content {
+        block-size: 0; opacity: 0; overflow: clip;
+        transition: block-size 220ms var(--ease), opacity 150ms var(--ease), content-visibility 220ms allow-discrete;
+      }
+      details[open]::details-content { block-size: auto; opacity: 1; }
+    }
+  }
+
+  .session { position: fixed; inset: 0; overflow: hidden; overflow: clip; background: #bbc8bc; isolation: isolate; animation: session-in 340ms var(--ease) both; }
+  .remote-picture { position: absolute; inset: 0; }
+  .session-toggle {
+    position: absolute; z-index: 4; right: 12px; top: 50%; transform: translateY(-50%);
+    width: 46px; height: 46px; display: grid; place-items: center; padding: 0;
+    border: 1px solid #777fa4; border-radius: 11px; background: var(--rail); color: #fff;
+    box-shadow: 0 4px 16px #151c3855; transition: opacity 180ms var(--ease), background-color 160ms var(--ease), scale 160ms var(--ease);
+  }
+  .session-toggle:hover { background: #3b4468; }
+  .session-toggle:active { scale: .94; }
+  .session-toggle .logo { width: 27px; height: 27px; }
+  .session-toggle[aria-expanded='true'] { opacity: 0; pointer-events: none; }
+  .session-panel {
+    position: absolute; z-index: 5; right: 0; inset-block: 0; width: clamp(400px, 35vw, 480px);
+    display: grid; grid-template: auto minmax(0,1fr) auto / minmax(0,1fr) 64px;
+    background: var(--surface); border-left: 1px solid var(--line); box-shadow: -3px 0 10px #202a4a1c;
+    visibility: hidden; transform: translateX(100%); transition: transform 230ms var(--ease), visibility 230ms;
+  }
+  .session-panel[data-open='true'] { transform: translateX(0); visibility: visible; }
+  .panel-top { grid-area: 1 / 1 / 2 / -1; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .panel-top .logo { width: 28px; height: 28px; }
+  .panel-top .copy { gap: 2px; }
+  .panel-top h2 { font-size: .9375rem; }
+  .panel-top .small { font-size: .75rem; }
+  .panel-top [data-action='toggle-theme'] { color: var(--accent); transition: background-color 160ms var(--ease); }
+  .session-rail { --tab-index: 0; grid-area: 2 / 2; position: relative; isolation: isolate; display: grid; align-content: start; gap: 4px; padding: 8px 6px; background: var(--surface-tint); border-left: 1px solid var(--line); overflow-y: auto; }
+  .session-rail::before { content: ''; position: absolute; pointer-events: none; inset: 8px 6px auto; height: 44px; border-radius: 7px; background: var(--selection); transform: translateY(calc(var(--tab-index) * 48px)); transition: transform 190ms var(--ease); }
+  .tool-button { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 44px; gap: 4px; padding: 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: .75rem; font-weight: 600; line-height: 1.2; transition: color 130ms var(--ease); }
+  .tool-button:hover { color: var(--ink); }
+  .tool-button[aria-selected='true'] { color: var(--accent); }
+  .panel-foot { grid-area: 3 / 1 / 4 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 4px 16px; border-top: 1px solid var(--line); }
+  .panel-body { --panel-inset: 16px; --section-radius: 10px; grid-area: 2 / 1; min-width: 0; padding-block: 8px 12px; background: var(--surface); overflow: auto; overscroll-behavior: contain; }
+  .panel-body > :is(.panel-section,.panel-fold) { margin: 0 0 8px; border: 1px solid var(--panel-edge); border-radius: var(--section-radius); background: var(--panel-card); }
+  .panel-body > :last-child { margin-bottom: 0; }
+  .panel-body[data-motion] > :is(.panel-section,.panel-fold) { animation: panel-tab-in 180ms var(--ease) both; }
+  .panel-body[data-motion='previous'] { --panel-travel: -6px; }
+  .panel-body[data-motion='next'] { --panel-travel: 6px; }
+  .panel-section { min-width: 0; }
+  .panel-section-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px;
+    padding: 7px var(--panel-inset); background: var(--panel-heading); border-bottom: 1px solid var(--line);
+    border-radius: calc(var(--section-radius) - 1px) calc(var(--section-radius) - 1px) 0 0;
+  }
+  .panel-section-title h3 { font-size: .875rem; font-weight: 700; }
+  .panel-section-title .tag { font-size: .75rem; }
+  .panel-section-content { min-width: 0; padding: 11px var(--panel-inset) 13px; }
+  .panel-body :is(.field input:not(.scrub-input), .field select, .field textarea, .scrub-control) { background: var(--surface); }
+  .panel-section .section-text, .panel-body .small { font-size: .75rem; }
+  .panel-body .field, .panel-body .row, .panel-body .options, .panel-body .button { font-size: .8125rem; }
+  .panel-body .row { min-height: 42px; padding-block: 6px; }
+  .panel-body .row strong { font-size: inherit; }
+  .panel-body .tag { white-space: normal; }
+  .panel-controls { display: grid; gap: 8px; min-width: 0; }
+  .panel-controls > .field:has(select) { grid-template-columns: minmax(0,1fr) minmax(0,1.18fr); align-items: center; gap: 8px; }
+  .monitor-choice { display: grid; gap: 4px; }
+  .monitor-list { display: grid; gap: 4px; }
+  .monitor-choice h4 { margin: 0; font-size: .8125rem; }
+  .monitor-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px; }
+  .monitor-pick { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; font-size: .8125rem; }
+  .monitor-pick:hover { background: var(--surface-tint); }
+  .monitor-pick:has(:checked) { background: var(--selection); border-color: transparent; }
+  .monitor-pick:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .monitor-pick input { margin: 0; flex: none; accent-color: var(--accent); }
+  .monitor-resolution { display: none; }
+  #tool-panel-display:has(.display-custom[data-open='true']) .monitor-resolution { display: inline; }
+  .monitor-choice button:disabled { opacity: .5; cursor: default; }
+  .panel-controls select { height: 40px; }
+  .display-tools { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .display-tools .button { flex-direction: column; gap: 3px; padding: 4px 2px; font-size: .75rem; white-space: nowrap; }
+  .display-custom {
+    display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden;
+    transition: grid-template-rows 220ms var(--ease), opacity 150ms var(--ease), visibility 220ms;
+  }
+  .display-custom[data-open='true'] { grid-template-rows: 1fr; opacity: 1; visibility: visible; }
+  .display-custom-clip { min-height: 0; overflow: clip; }
+  .display-custom-inner { margin-top: 8px; padding-block: 8px; border-block: 1px solid var(--line); }
+  .display-stream { border-top: 1px solid var(--line); padding-top: 8px; }
+  .pointer-sensitivity { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.18fr); align-items: center; gap: 8px; }
+  .number-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 10px; }
+  .session-panel .button { min-height: 40px; border-radius: 7px; }
+  .session-panel .button.quiet, .session-panel .button.danger { background: transparent; border-color: transparent; }
+  .session-panel .button.quiet:hover, .session-panel .button.danger:hover { background: var(--surface-tint); }
+  .session-panel .button.quiet[aria-pressed='true'] { background: var(--selection); color: var(--accent); }
+  .session-panel .actions { gap: 4px; }
+  .session-panel .option-buttons { --segment-gap: 0px; --segment-inset: 2px; border: 1px solid var(--line); }
+  .session-panel .option-buttons::before { border: 0; border-radius: 5px; }
+  .session-panel .option-button span { border-color: transparent; background: none; min-height: 36px; border-radius: 5px; }
+  .panel-fold { margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .panel-body > .panel-fold { padding-inline: var(--panel-inset); }
+  .panel-fold > summary { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; min-height: 48px; padding: 6px 4px 6px 0; list-style: none; border-radius: 4px; }
+  .panel-fold > summary::-webkit-details-marker { display: none; }
+  .panel-fold > summary:hover { background: var(--fold-tint); }
+  .fold-indicator { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; background: var(--fold-tint); color: var(--muted); }
+  .fold-indicator svg { width: 15px; height: 15px; transition: transform 140ms var(--ease); }
+  .panel-fold[open] > summary .fold-indicator svg { transform: rotate(180deg); }
+  .panel-fold > .panel-controls { padding: 4px 0 12px; }
+  .panel-section-content > .panel-controls + .panel-fold { margin-top: 8px; }
+  .panel-fold .copy .small { line-height: 1.3; font-weight: 400; }
+  .shortcut-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3px; padding: 3px; margin: 0 0 6px; background: var(--surface-tint); border-radius: 7px; }
+  .shortcut-grid .button { padding: 4px; flex-direction: column; min-height: 52px; gap: 3px; font-size: .75rem; overflow-wrap: anywhere; }
+  .session-panel .shortcut-grid .button.quiet:hover, .session-panel .shortcut-grid .button.quiet:focus-visible { background: var(--surface); }
+  .shortcut-grid svg { width: 15px; height: 15px; }
+  .session-panel .stat-grid { gap: 0; border-top: 1px solid var(--line); }
+  .session-panel .stat { border: 0; border-radius: 0; background: none; padding: 8px 10px; }
+  .session-panel .stat:nth-child(odd) { border-right: 1px solid var(--line); }
+  .session-panel .stat:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .session-panel .stat strong { font-size: .9375rem; margin-top: 2px; }
+  .diagnostic-table { width: 100%; border-collapse: collapse; font-size: .75rem; }
+  .diagnostic-table th, .diagnostic-table td { padding: 7px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .diagnostic-table th { text-align: left; color: var(--muted); font-weight: 500; }
+  .diagnostic-table td { text-align: right; }
+  .stat-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .device-stats { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .button[aria-pressed='true'] { background: var(--selection); color: var(--accent); border-color: var(--accent); }
+  .stat { border: 1px solid var(--line); background: var(--surface-tint); border-radius: 8px; padding: 8px; }
+  .stat strong { display: block; margin-top: 4px; font-size: .875rem; }
+  dialog { color: var(--ink); background: var(--surface); margin: auto; width: min(440px, calc(100% - 28px)); padding: 16px; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 42px #181e4250; }
+  dialog[open] { animation: modal-in 240ms var(--ease) both; }
+  dialog::backdrop { background: #171c3d59; animation: fade-in 230ms ease both; }
+  .toast { position: fixed; z-index: 8; bottom: 16px; left: 50%; width: max-content; max-width: calc(100% - 32px); transform: translateX(-50%); margin: 0; color: #fff; background: var(--rail); opacity: 0; visibility: hidden; padding: 10px 14px; border-radius: 8px; text-align: center; font-size: .875rem; pointer-events: none; transition: opacity 180ms var(--ease), visibility 180ms, translate 180ms var(--ease); translate: 0 6px; }
+  .toast[data-show='true'] { opacity: 1; visibility: visible; translate: 0 0; }
+  @keyframes page-in { from { opacity: .2; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes session-in { from { opacity: .58; transform: scale(1.014); } to { opacity: 1; transform: scale(1); } }
+  @keyframes modal-in { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes panel-tab-in { from { transform: translateY(var(--panel-travel)); } to { transform: translateY(0); } }
+  @media (max-width: 840px) { .workspace { padding: 24px 20px; } .top { padding-inline: 20px; } .dash-grid { grid-template-columns: minmax(0,1fr) minmax(204px,.7fr); } }
+  @media (max-width: 655px) {
+    .shell { grid-template: 56px minmax(0,1fr) / 56px minmax(0,1fr); }
+    .rail { padding: 10px 4px; }
+    .rail-brand { margin-bottom: 8px; }
+    .rail-link { min-height: 47px; }
+    .rail-link span { max-width: 100%; overflow-wrap: anywhere; }
+    .top { padding: 6px 10px; gap: 8px; }
+    .mode { padding-inline: 7px; }
+    .workspace { padding: 20px 12px 24px; }
+    .page-head { gap: 10px; margin-bottom: 16px; }
+    .dash-grid { grid-template-columns: minmax(0,1fr); gap: 10px; }
+    .stack { gap: 10px; }
+    .device-preview { height: 180px; }
+    .device-info, .pad { padding: 12px; }
+    .session-panel { width: min(390px, calc(100% - 20px)); grid-template: auto auto minmax(0,1fr) auto / minmax(0,1fr); }
+    .session-rail { grid-area: 2 / 1; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 4px 8px; border-left: 0; border-bottom: 1px solid var(--line); }
+    .session-rail::before { inset: 4px auto auto 8px; width: calc((100% - 24px) / 3); transform: translateX(calc(var(--tab-index) * (100% + 4px))); }
+    .tool-button { flex-direction: row; }
+    .panel-body { --panel-inset: 12px; grid-area: 3 / 1; }
+    .panel-foot { grid-area: 4 / 1; }
+    .number-grid { grid-template-columns: minmax(0,1fr); }
+  }
+  @media (max-width: 410px) {
+    .top { gap: 6px; }
+    .top > .small { display: none; }
+    .mode { padding-inline: 5px; }
+    .device-info { align-items: start; flex-direction: column; }
+    .filter { max-width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<p id="toast" class="toast" role="status" aria-live="polite"></p>
+<noscript><p>체험판을 이용하려면 브라우저에서 JavaScript를 허용하세요.</p></noscript>
+<script>
+(() => {
+  const paths = {
+    monitor: 'M3 4h18v13H3z M8 21h8 M12 17v4',
+    laptop: 'M4 5h16v11H4z M4 16l-2 3h20l-2-3',
+    tablet: 'M5 4h14v16H5z M11 17h2',
+    grid: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+    add: 'M12 5v14 M5 12h14',
+    settings: 'm10 3-.8 2.3-2.4 1-2.2-1.1-2 3.5 1.9 1.6v2.7l-1.9 1.6 2 3.5 2.2-1.1 2.4 1 .8 2.3h4l.8-2.3 2.4-1 2.2 1.1 2-3.5-1.9-1.6v-2.7l1.9-1.6-2-3.5-2.2 1.1-2.4-1L14 3z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    search: 'M15.5 10a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z M14 14l5.5 5.5',
+    refresh: 'M20 7v5h-5 M20 12a8 8 0 1 0-2.3 5.7',
+    down: 'm6 9 6 6 6-6',
+    right: 'm9 6 6 6-6 6',
+    arrow: 'M4 12h15m-6-6 6 6-6 6',
+    back: 'M20 12H5m6-6-6 6 6 6',
+    link: 'm15 4 4 4-4 4 M19 8H5 m4 4-4 4 4 4 M5 16h14',
+    close: 'm6 6 12 12 M6 18 18 6',
+    power: 'M12 3v9 M7 6a8 8 0 1 0 10 0',
+    shield: 'M12 3 4 6v5c0 5 3.4 8 8 10 4.6-2 8-5 8-10V6z m-3 9 2 2 4-4',
+    logs: 'M6 3h12v18H6z M9 8h6 M9 12h6 M9 16h4',
+    pulse: 'M2 12h5l3-7 4 14 3-7h5',
+    copy: 'M9 7h10v14H9z M15 7V3H5v14h4',
+    key: 'M14 6a4 4 0 1 1-2.2 7.3L6 19H3v-3l6-6a4 4 0 0 1 5-4z M16 8h.02',
+    keyboard: 'M3 6h18v12H3z M7 10h.02 M10 10h.02 M14 10h.02 M17 10h.02 M7 14h.02 M10 14h4 M17 14h.02',
+    expand: 'M8 4H4v4 M16 4h4v4 M20 16v4h-4 M4 16v4h4',
+    pointer: 'm5 3 15 9-7 1-3 7z',
+    globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M2 12h20 M12 2a16 16 0 0 1 0 20 16 16 0 0 1 0-20z',
+    clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M12 6v6l4 2',
+    layers: 'm12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',
+  };
+  function drawMap(canvas) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(canvas.width / 720, canvas.height / 440);
+    ctx.fillStyle = '#e5e2d4';
+    ctx.fillRect(0, 0, 720, 440);
+
+    const coast = new Path2D('M-25 348 C79 355 117 319 202 323 C297 325 334 258 387 224 C441 190 513 209 571 157 C632 101 640 77 744 70 L744 460 H-25Z');
+    ctx.fillStyle = '#aebfba';
+    ctx.fill(coast);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#657e78';
+    ctx.stroke(coast);
+
+    for (let x = 16; x < 720; x += 37) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 440);
+      ctx.strokeStyle = '#63796c32'; ctx.lineWidth = .65; ctx.stroke();
+    }
+    for (let y = 10; y < 440; y += 37) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(720, y);
+      ctx.strokeStyle = '#63796c32'; ctx.lineWidth = .65; ctx.stroke();
+    }
+
+    const park = new Path2D('M-12 142 C91 149 121 87 205 107 C279 126 293 155 385 160 L355 210 C308 237 259 234 205 261 C159 281 79 289-12 294Z');
+    ctx.fillStyle = '#cbd3bb';
+    ctx.fill(park);
+    ctx.save();
+    ctx.clip(park);
+    for (let index = 0; index < 37; index += 1) {
+      const y = 55 + index * 7;
+      ctx.beginPath(); ctx.moveTo(-10, y + 48);
+      ctx.bezierCurveTo(93, y + 61, 98, y - 21, 210, y + 26);
+      ctx.bezierCurveTo(256, y + 57, 290, y + 42, 410, y + 12);
+      ctx.strokeStyle = '#7f947b66'; ctx.lineWidth = .7; ctx.stroke();
+    }
+    ctx.restore();
+
+    const inlandRoad = new Path2D('M-15 119 C119 106 143 61 221 68 C317 77 313 126 400 120 C492 114 497 52 548 50 C640 46 650 13 745 22');
+    ctx.strokeStyle = '#a7a79a'; ctx.lineWidth = 11; ctx.stroke(inlandRoad);
+    ctx.strokeStyle = '#f5f2e9'; ctx.lineWidth = 8; ctx.stroke(inlandRoad);
+    const spur = new Path2D('M287 86 C295 119 308 146 352 158 C399 169 436 147 461 123 M507 70 L533 106 L567 134 M551 51 L538 27');
+    ctx.strokeStyle = '#96998c'; ctx.lineWidth = 6; ctx.stroke(spur);
+    ctx.strokeStyle = '#f0eee4'; ctx.lineWidth = 4; ctx.stroke(spur);
+
+    const buildings = [[31,45,30,16,-9],[76,42,22,18,-19],[113,27,40,20,-19],[202,28,29,17,11],[241,35,26,15,18],[355,71,27,19,14],[394,65,32,21,-9],[429,53,20,16,-30],[477,19,27,18,-27],[592,67,32,19,-31],[610,36,26,14,-21],[648,48,29,17,-23]];
+    ctx.fillStyle = '#b5b2a4';
+    ctx.strokeStyle = '#888c80';
+    ctx.lineWidth = .8;
+    for (const [x, y, w, h, angle] of buildings) {
+      ctx.save(); ctx.translate(x,y); ctx.rotate(angle * Math.PI / 180); ctx.fillRect(0,0,w,h); ctx.strokeRect(0,0,w,h); ctx.restore();
+    }
+
+    const pier = new Path2D('M472 213 L477 226 L583 283 L594 263 L487 207 Z M554 269 L539 296 L584 322 L591 311 L560 293 L566 275Z');
+    ctx.fillStyle = '#d1cec0'; ctx.fill(pier);
+    ctx.strokeStyle = '#72817a'; ctx.lineWidth = 1.2; ctx.stroke(pier);
+    const shorePath = new Path2D('M-12 327 C76 340 119 301 198 306 C286 311 320 258 376 207 C430 161 500 184 553 139 C599 100 645 53 728 53');
+    ctx.strokeStyle = '#f5efdc'; ctx.lineWidth = 8; ctx.stroke(shorePath);
+    ctx.strokeStyle = '#9e4d36'; ctx.lineWidth = 3.1; ctx.stroke(shorePath);
+    for (const [x, y] of [[79,325], [224,303], [380,204], [540,150], [679,59]]) {
+      ctx.beginPath(); ctx.arc(x,y,4.8,0,Math.PI*2);
+      ctx.fillStyle = '#f8f2e6'; ctx.fill(); ctx.strokeStyle = '#914936'; ctx.lineWidth = 1.8; ctx.stroke();
+    }
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = '#3d574b'; ctx.fillText('수변공원', 102, 202);
+    ctx.fillStyle = '#364f50'; ctx.fillText('북항', 469, 359);
+    ctx.fillStyle = '#854730'; ctx.fillText('산책로', 250, 298);
+    ctx.strokeStyle = '#3d574b'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(681, 402); ctx.lineTo(681, 371); ctx.lineTo(677, 380); ctx.moveTo(681, 371); ctx.lineTo(685, 380); ctx.stroke();
+    ctx.fillText('N', 677, 364);
+  }
+  const extraPaths = {
+    help: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1.2-1 2.2 M12 17h.01',
+    user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 20a8 8 0 0 1 16 0',
+    scrub: 'm8 9 4-4 4 4m-8 6 4 4 4-4',
+    speaker: 'M4 9h4l5-4v14l-5-4H4z M16 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12',
+    folder: 'M3 6h7l2 2h9v11H3z',
+    minus: 'M5 12h14',
+    moon: 'M20.8 14a9 9 0 1 1-10.7-10.8A7 7 0 0 0 20.8 14z',
+    sun: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19',
+  };
+  const pages = {
+    viewer: {
+      devices: ['monitor', '내 컴퓨터', '등록한 컴퓨터에 원격으로 연결하세요.'],
+      register: ['add', '기기 등록', 'Windows 호스트를 Desklink 접속기에 등록하는 방법입니다.'],
+      direct: ['link', '연결 체험', '등록된 PC로 연결하는 화면을 체험합니다.'],
+      preferences: ['settings', '설정', '이 접속기의 화면과 입력 기본값을 설정합니다.'],
+      help: ['help', '도움말', '처음 연결할 때 필요한 내용을 확인하세요.'],
+    },
+    host: {
+      home: ['grid', '홈', '이 컴퓨터의 원격 연결을 관리하세요.'],
+      settings: ['settings', '호스트 설정', '원격 연결, 접근 권한, Windows 시작 옵션을 관리합니다.'],
+      diagnostics: ['logs', '진단 및 로그', '호스트 상태와 최근 연결 기록을 확인합니다.'],
+      about: ['help', '정보', 'Windows 호스트에 대한 정보입니다.'],
+    },
+  };
+  const tools = {
+    display: { icon: 'monitor', title: '출력', render: outputPanel },
+    input: { icon: 'pointer', title: '입력', render: inputPanel },
+    security: { icon: 'link', title: '연결', render: connectionPanel },
+  };
+
+  const themes = ['다크', '라이트', '시스템 설정'];
+  const screenScales = ['화면 맞춤', '실제 크기', '화면 채우기'];
+  const transmissionResolutions = ['수신 기기에 맞춤', '호스트 원본', '720p', '1080p', '1440p', '4K'];
+  const displayPresets = {
+    '이 기기': [screenScales[0], transmissionResolutions[0]],
+    '호스트 기기': [screenScales[1], transmissionResolutions[1]],
+  };
+  const keyCodes = ('Escape Minus Equal Backspace Tab BracketLeft BracketRight Enter ControlLeft Semicolon Quote Backquote ShiftLeft Backslash Comma Period Slash ShiftRight AltLeft Space CapsLock F11 F12 ControlRight AltRight Home ArrowUp PageUp ArrowLeft ArrowRight End ArrowDown PageDown Insert Delete MetaLeft MetaRight ContextMenu NumpadEnter').split(' ').concat(
+    [...'QWERTYUIOPASDFGHJKLZXCVBNM1234567890'], Array.from({ length: 10 }, (_, i) => `F${i + 1}`));
+  const demo = {
+    name: 'Studio PC',
+    account: 'jiyun@example.com',
+    state: {
+      'host.direct': true, 'host.online': true, 'host.startup': true, 'host.clipboard': true,
+      'host.changes': false, 'app.theme': loadTheme(), 'host.quality': '클라이언트 설정',
+      'viewer.registered': true, 'viewer.input': true, 'viewer.adaptive': true,
+      'viewer.encoder': 'P2 · 균형', 'viewer.cursor': true,
+    },
+    approval: 'waiting',
+  };
+  let sessionState = {};
+  let toolbarOpen = false;
+  let activeTool = 'display';
+  const panelOffsets = {};
+  let connectionTimer;
+  let toastTimer;
+  let scrubDrag;
+  let scrubFrame;
+  let segmentDrag;
+
+  const app = document.getElementById('app');
+  const modal = document.getElementById('modal');
+  const toast = document.getElementById('toast');
+  const compactPanel = matchMedia('(max-width: 655px)');
+  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+  const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${extraPaths[name] || paths[name]}"/></svg>`;
+  const logo = () => '<svg class="logo" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#2679ed"/><path d="M10 10.5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM14 28h8m-4-4.5V28" stroke="white" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  const button = (label, action, type = '', mark = '') => `<button class="button ${type}" type="button" data-action="${action}">${mark ? icon(mark) : ''}${label}</button>`;
+  const previewButton = (label, type = '') => button(label, 'preview-action', type);
+  const link = (label, target, type = '', mark = '') => `<a class="button ${type}" href="#${target}">${mark ? icon(mark) : ''}${label}</a>`;
+  const label = (text, type = '') => `<span class="tag ${type}">${text}</span>`;
+  const tile = mark => `<span class="tile">${icon(mark)}</span>`;
+  const copy = (title, note) => `<div class="copy"><strong>${title}</strong>${note ? `<span class="small">${note}</span>` : ''}</div>`;
+  const top = (title, right = '') => `<div class="card-title"><h2>${title}</h2>${right}</div>`;
+  const card = (body, type = '') => `<section class="card pad ${type}">${body}</section>`;
+  const defaultRoute = '#viewer/devices';
+  const go = route => { location.hash = route; };
+  const drawCanvases = root => root.querySelectorAll('canvas').forEach(drawMap);
+  const stateFor = key => key.startsWith('session.') ? sessionState : demo.state;
+
+  function loadTheme() {
+    try {
+      const stored = localStorage.getItem('desklink.demo.theme');
+      if (themes.includes(stored)) return stored;
+    } catch { /* The local preview can run with storage disabled. */ }
+    return '시스템 설정';
+  }
+
+  function applyTheme() {
+    const theme = demo.state['app.theme'];
+    const dark = theme === '다크' || (theme === '시스템 설정' && systemTheme.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const control = app.querySelector('[data-action="toggle-theme"]');
+    if (control) {
+      const title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
+      control.setAttribute('aria-label', title);
+      control.title = title;
+      control.innerHTML = icon(dark ? 'sun' : 'moon');
+    }
+  }
+
+  function setTheme(theme) {
+    demo.state['app.theme'] = theme;
+    try { localStorage.setItem('desklink.demo.theme', theme); } catch { /* Session styling works without storage. */ }
+    applyTheme();
+  }
+
+  function route() {
+    const [mode, page, section] = location.hash.slice(1).split('/');
+    if (mode === 'session' && page === 'studio-pc') return { mode };
+    if (mode === 'host') {
+      const target = page === 'settings' ? section : page;
+      if (target === 'security' || target === 'startup') return { mode, page: 'settings', section: target };
+    }
+    if (Object.hasOwn(pages, mode) && Object.hasOwn(pages[mode], page)) return { mode, page };
+    return { mode: 'viewer', page: 'devices' };
+  }
+
+  function selectInput(key, options) {
+    return `<select data-setting="${key}">${options.map(value => `<option${stateFor(key)[key] === value ? ' selected' : ''}>${value}</option>`).join('')}</select>`;
+  }
+
+  function choice(key, title, options) {
+    if (options.length < 3) return optionButtons(key, title, options);
+    return `<label class="field"><span>${title}</span>${selectInput(key, options)}</label>`;
+  }
+
+  function numberControl(key, title, unit, min, max, initial, className = '') {
+    const value = stateFor(key)[key] ?? initial;
+    return `<div class="field ${className}"><label for="${key}"><strong>${title}</strong></label><div class="scrub-control" data-scrub>
+      <input id="${key}" class="scrub-input" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" value="${value}" data-scrub-key="${key}" aria-describedby="${key}-unit">
+      <span id="${key}-unit" class="small">${unit}</span>${icon('scrub')}
+    </div></div>`;
+  }
+
+  function optionButtons(key, title, options) {
+    const selectedIndex = Math.max(0, options.indexOf(stateFor(key)[key]));
+    return `<fieldset class="options"><legend>${title}</legend><div class="option-buttons" style="--segment-count:${options.length};--segment-index:${selectedIndex}">
+      ${options.map((value, index) => `<label class="option-button"><input type="radio" name="${key}" value="${value}" data-setting="${key}"${selectedIndex === index ? ' checked' : ''}><span>${value}</span></label>`).join('')}
+    </div></fieldset>`;
+  }
+
+  function toggle(key, title, note = '') {
+    return `<label class="row end">${copy(title, note)}<input class="switch" type="checkbox" role="switch" data-setting="${key}"${stateFor(key)[key] ? ' checked' : ''}></label>`;
+  }
+
+  function shortcut(title, note, mark, target) {
+    return `<a class="shortcut" href="#${target}">${icon(mark)}${copy(title, note)}${icon('right')}</a>`;
+  }
+
+  function viewerHome() {
+    return `<div class="stack">
+        <div class="stat-grid device-stats" aria-label="컴퓨터 상태 요약"><div class="stat"><span class="small">등록된 컴퓨터</span><strong>${demo.state['viewer.registered'] ? 1 : 0}대</strong></div><div class="stat"><span class="small">온라인</span><strong>${demo.state['viewer.registered'] ? 1 : 0}대</strong></div><div class="stat"><span class="small">오프라인</span><strong>0대</strong></div></div>
+        <div class="actions">${button('새로고침', 'preview-action', '', 'refresh')}</div>
+        <section class="card device"${demo.state['viewer.registered'] ? '' : ' hidden'}>
+          <div class="device-preview"><canvas role="img" aria-label="Studio PC의 예시 작업 화면" width="900" height="550"></canvas><span class="map-label">북항 산책로 · 예시 작업 화면</span></div>
+          <div class="device-info"><div class="copy"><h2>${demo.name}</h2><div class="device-meta">${label('온라인')}<span class="small">Windows 11 · 가상 기기</span></div></div>${button('연결', 'connect', 'primary', 'arrow')}</div>
+          <details class="pad"><summary>Studio PC 더보기</summary><div class="actions">${button('등록 해제', 'confirm-device-remove', 'danger')}</div></details>
+        </section>
+        ${demo.state['viewer.registered'] ? '' : '<section class="card empty"><h2>등록된 컴퓨터가 없습니다</h2></section>'}
+    </div>`;
+  }
+
+  function viewerRegister() {
+    return card(`${top('Windows 컴퓨터 등록')}<ol class="steps"><li>연결할 컴퓨터에서 Desklink 호스트를 엽니다.</li><li>호스트에서 Google 계정을 추가하고 원격 연결을 허용합니다.</li><li>접속기에서 같은 Google 계정을 선택하고 이 PC 등록을 누릅니다.</li></ol><div class="actions" style="margin-top:16px">${previewButton('Windows 호스트 다운로드')}${link('Windows 호스트 보기', 'host/home', '', 'monitor')}${button('이 PC 등록', 'register-device', 'primary')}</div>`);
+  }
+
+  function viewerDirect() {
+    if (!demo.state['viewer.registered']) return card(`${top('등록된 컴퓨터가 없습니다')}<div class="actions">${link('기기 등록', 'viewer/register')}</div>`);
+    return card(`${top(demo.name)}<p class="section-text">${demo.account}으로 등록된 가상 Windows PC</p>
+      <div class="actions">${button('연결', 'connect', 'primary', 'arrow')}${link('내 컴퓨터 열기', 'viewer/devices')}${button('기존 연결 상황 체험', 'existing-session')}</div>`);
+  }
+
+  function viewerPreferences() {
+    return `<div class="stack">${card(`${top('접속기 기본값')}<div class="fields">${choice('app.theme', '화면 테마', themes)}${optionButtons('viewer.scale', '화면 배율', screenScales)}</div>`)}
+      ${card(`${top('화질 및 프레임')}${qualitySettings('viewer')}`)}${card(`${top('입력 설정')}${inputSettings('viewer')}`)}
+      ${card(`${top('연결 도움말')}<div class="actions">${link('연결 체험', 'viewer/direct', '', 'link')}${link('도움말', 'viewer/help')}</div>`)}</div>`;
+  }
+
+  function viewerHelp() {
+    return card(`${top('연결 도움말')}
+      <details open><summary>가상 기기에 어떻게 연결하나요?</summary><p class="section-text">내 컴퓨터에서 Studio PC의 연결을 선택하세요.</p></details>
+      <details><summary>연결한 다음에는 제어 도구를 어떻게 여나요?</summary><p class="section-text">화면 오른쪽의 Desklink 버튼을 누르거나 키보드에서 F8을 눌러 제어 도구를 여세요.</p></details>
+      <details><summary>연결을 어떻게 종료하나요?</summary><p class="section-text">오른쪽 제어 도구 아래의 연결 끊기를 선택하세요.</p></details>
+      <div class="actions">${link('브라우저에서 내 컴퓨터 열기', 'viewer/devices', 'primary', 'arrow')}${previewButton('Windows 호스트 다운로드')}${previewButton('Android 앱 다운로드')}</div>`);
+  }
+
+  function hostStatus() {
+    const online = demo.state['host.online'];
+    return card(`${top('호스트 상태', label(online ? '실행 중' : '중지됨', online ? '' : 'idle'))}
+      <div class="row">${tile('monitor')}${copy(demo.name, '이 컴퓨터 · Windows 11')}</div><div class="row end">${copy('계정 및 서버', demo.state['host.accountRemoved'] ? '등록된 계정 0개' : '등록된 계정 1개')}${label(online ? '서버 연결됨' : '호스트 중지됨', online ? '' : 'idle')}</div>
+      <div class="actions" style="margin-top: 12px">${button(online ? '호스트 중지' : '호스트 시작', 'host-power', '', 'power')}${button('다시 시작', 'host-restart', '', 'refresh')}</div>`);
+  }
+
+  function approvalCard() {
+    if (demo.approval === 'waiting') {
+      return card(`${top('원격 연결 요청', label('승인 대기', 'wait'))}<div class="row">${tile('tablet')}${copy('iPad Air', '화면 보기와 마우스·키보드 제어')}</div><p class="small">클립보드 ${demo.state['host.clipboard'] ? '허용' : '차단'} · 호스트 설정 변경 ${demo.state['host.changes'] ? '허용' : '차단'}</p><div class="actions" style="margin-top:12px">${button('연결 허용', 'host-allow', 'primary')}${button('거절', 'host-deny')}</div>`);
+    }
+    const accepted = demo.approval === 'allowed';
+    return card(`${top('원격 세션', label(accepted ? '승인됨' : '종료됨', accepted ? '' : 'idle'))}<div class="row">${tile('tablet')}${copy('iPad Air', accepted ? '예시 세션 연결됨' : '예시 요청 처리됨')}</div><div class="actions" style="margin-top:12px">${button(accepted ? '현재 연결 끊기' : '예시 요청 다시 표시', accepted ? 'host-stop-session' : 'host-reset-request', '')}</div>`);
+  }
+
+  function hostHome() {
+    return `<div class="dash-grid"><div class="stack">${hostStatus()}${approvalCard()}</div><div class="stack">
+      ${card(`${top('보안 및 접근')}<div class="row">${tile('user')}${copy(demo.account, '연결 계정')}</div><div class="actions" style="margin-top:12px">${link('접근 권한 관리', 'host/settings/security')}</div>`, 'tint')}
+      ${card(`${top('호스트 관리')}${shortcut('호스트 설정', '원격 연결, 접근 권한, 시작 프로그램', 'settings', 'host/settings')}${shortcut('연결 진단', '연결 상태와 최근 활동', 'logs', 'host/diagnostics')}<div class="actions">${link('로그 보기', 'host/diagnostics/logs')}</div>`)}
+    </div></div>`;
+  }
+
+  function hostSettings() {
+    return `<div class="stack">
+      ${card(`${top('원격 연결')}
+      ${toggle('host.online', '원격 연결 허용', '이 컴퓨터에서 연결 요청을 받습니다.')}
+      <label class="row end">${copy('원격 화면 품질', '다음 연결부터 적용되는 전송 상한')}${selectInput('host.quality', ['클라이언트 설정', '균형 · 60 FPS / 15 Mbps', '절약 · 30 FPS / 5 Mbps'])}</label>
+      <div class="row end">${copy('전원 및 절전', 'Windows 절전 시간')}${button('전원 설정 열기', 'note-power')}</div>
+      <details><summary>호스트 중계</summary>${toggle('host.relay', '이 PC에서 영상과 입력 중계')}<p class="section-text">예시 중계 상태 · 점검 대기</p>${button('다시 점검', 'preview-action')}</details>
+      <div class="fields">${choice('app.theme', '화면 테마', themes)}</div>`)}
+      <div id="host-setting-security" class="settings-anchor">
+        ${card(`${top('보안 및 접근', button('Google 계정 추가', 'host-add-account', '', 'add'))}
+        <div class="row">${tile('user')}${copy(demo.state['host.accountRemoved'] ? '등록된 계정 없음' : demo.account, 'Google 계정')}</div>
+        ${toggle('host.direct', '이 계정은 PC 승인 없이 바로 연결')}
+        ${toggle('host.clipboard', '클립보드 동기화 허용')}
+        ${toggle('host.changes', '호스트 설정 변경 허용')}
+        <div class="row actions">${button('계정 삭제', 'confirm-account-remove', 'danger')}</div>`)}
+      </div>
+      <div id="host-setting-startup" class="settings-anchor">
+        ${card(`${top('시작 프로그램')}${toggle('host.startup', 'Windows 시작 시 자동 실행', '로그인하면 Desklink를 트레이에서 시작합니다.')}`)}
+      </div>
+    </div>`;
+  }
+
+  function hostDiagnostics() {
+    return `<div class="stack">
+      ${card(`${top('연결 진단', button('다시 확인', 'diagnose', '', 'refresh'))}
+      <div class="row end">${copy('호스트 프로세스')}${label(demo.state['host.online'] ? '실행 중' : '중지됨', demo.state['host.online'] ? '' : 'idle')}</div>
+      <div class="row end">${copy('연결 서버')}${label('연결됨')}</div>`)}
+      ${card(`<details${location.hash.endsWith('/logs') ? ' open' : ''}><summary>로그 보기</summary><ul class="logs"><li class="row"><time class="mono">14:38</time>iPad Air에서 연결 요청</li><li class="row"><time class="mono">14:05</time>연결 서버에 등록됨</li><li class="row"><time class="mono">14:04</time>Desklink 호스트 시작</li></ul></details>`)}
+    </div>`;
+  }
+
+  function hostAbout() {
+    return card(`${top('Desklink Windows 호스트')}<div class="row">${logo()}${copy('Desklink', 'Windows 11 · 도크 디자인 체험판')}</div><div class="row actions">${button('업데이트', 'confirm-update', 'primary')}${link('내 컴퓨터 열기', 'viewer/devices')}${button('호스트 종료', 'confirm-host-quit', 'danger')}</div>`);
+  }
+
+  const mainPages = {
+    viewer: { devices: viewerHome, register: viewerRegister, direct: viewerDirect, preferences: viewerPreferences, help: viewerHelp },
+    host: { home: hostHome, settings: hostSettings, diagnostics: hostDiagnostics, about: hostAbout },
+  };
+
+  function shell(mode, page) {
+    const [, title, description] = pages[mode][page];
+    const home = mode === 'host' ? 'home' : 'devices';
+    const rail = Object.entries(pages[mode]).map(([id, [mark, text]]) =>
+      `<a class="rail-link" href="#${mode}/${id}"${id === page ? ' aria-current="page"' : ''}>${icon(mark)}<span>${text}</span></a>`).join('');
+    return `<div class="shell">
+      <aside class="rail"><a class="rail-brand" href="#${mode}/${home}" aria-label="Desklink 홈">${logo()}</a><nav aria-label="${mode === 'host' ? '호스트' : '접속기'} 메뉴">${rail}</nav><span class="avatar rail-foot" aria-label="예시 계정">J</span></aside>
+      <header class="top"><a href="#${mode}/${home}" class="wordmark">Desklink</a>
+        <nav class="modes" aria-label="앱 전환"><a class="mode" href="#viewer/devices"${mode === 'viewer' ? ' aria-current="true"' : ''}>접속기</a><a class="mode" href="#host/home"${mode === 'host' ? ' aria-current="true"' : ''}>Windows 호스트</a></nav>
+        <span class="small">디자인 체험판</span>
+      </header>
+      <main class="workspace${page === home ? '' : ' detail-page'}"><header class="page-head"><div><h1 tabindex="-1">${title}</h1><p>${description}</p></div></header>${mainPages[mode][page]()}</main>
+    </div>`;
+  }
+
+  function qualitySettings(scope) {
+    const key = name => `${scope}.${name}`;
+    return `<div class="fields">${choice(key('resolution'), '전송 해상도', transmissionResolutions)}
+      <p class="small scrub-hint">숫자를 위아래로 끌거나 클릭해 직접 입력하세요.</p>
+      ${numberControl(key('fps'), '프레임 상한', 'FPS', 15, 120, 60)}
+      ${numberControl(key('mbps'), '비트레이트 상한', 'Mbps', 1, 500, 12)}
+      ${numberControl(key('delay'), '재생 지연 상한', 'ms', 0, 200, 60)}
+      ${optionButtons(key('codec'), '코덱', ['자동', 'H.264', 'H.265', 'AV1'])}
+      ${choice(key('encoder'), '인코더 프리셋', ['P1 · 속도 우선', 'P2 · 균형', 'P3 · 화질 우선'])}
+    </div>${toggle(key('adaptive'), '회선 상태에 맞춰 비트레이트 자동 조절')}
+    ${toggle(key('cursor'), '호스트 커서 표시')}`;
+  }
+
+  function panelGroup(title, content, status = '') {
+    return `<section class="panel-section"><header class="panel-section-title"><h3>${title}</h3>${status}</header><div class="panel-section-content">${content}</div></section>`;
+  }
+
+  function panelFold(title, summary, content) {
+    return `<details class="panel-fold"><summary><span class="copy"><strong>${title}</strong><small class="small" data-summary="${summary}"></small></span><span class="fold-indicator">${icon('down')}</span></summary><div class="panel-controls">${content}</div></details>`;
+  }
+
+  function syncPanelSummaries() {
+    const value = (key, fallback) => sessionState[`session.${key}`] ?? fallback;
+    const clipboard = app.querySelector('[data-form="clipboard"] textarea');
+    const hostMonitor = monitors().find(monitor => String(monitor.id) === sessionState['session.monitor']) ?? monitors()[0];
+    const summaries = {
+      resolution: hostMonitor.resolution,
+      video: [value('codec', '자동'), value('encoder', 'P2 · 균형').split(' · ')[0],
+        !value('cursor', true) && '커서 숨김'].filter(Boolean).join(' · '),
+      shortcuts: ['Ctrl', 'Alt', 'Shift', 'Win'].filter(key => value(`mod${key}`, false)).concat(value('shortcutKey', 'D')).join(' + '),
+      clipboard: clipboard?.value ? `텍스트 ${clipboard.value.length}자` : '가져오기 · 보내기',
+      inputDetails: value('layout', '호스트 자판 · 물리 키'),
+      security: [value('privacy', false) && '화면 가리기', value('hostMute', false) && '스피커 음소거', value('lockEnd', false) && '종료 시 잠금'].filter(Boolean).join(' · ') || '켜진 옵션 없음',
+      diagnostics: 'H.264 · SRTP / DTLS',
+    };
+    app.querySelectorAll('[data-summary]').forEach(node => {
+      const next = summaries[node.dataset.summary];
+      if (node.textContent !== next) node.textContent = next;
+    });
+  }
+
+  function inputSettings(scope) {
+    const key = name => `${scope}.${name}`;
+    const inSession = scope === 'session';
+    const pointer = `${optionButtons(key('pointer'), '포인터 모드', ['터치', '커서', '보기 전용'])}
+      ${numberControl(key('sensitivity'), '포인터 감도', '%', 50, 300, 125, inSession ? 'pointer-sensitivity' : '')}`;
+    const layout = choice(key('layout'), '키보드 레이아웃', ['호스트 자판 · 물리 키', '수신 기기 자판 · 문자']);
+    const toggles = `${toggle(key('input'), '키보드 입력 전달')}${toggle(key('reverse'), '휠 방향 반전')}`;
+    return inSession
+      ? `<div class="panel-controls">${pointer}</div>${panelFold('입력 세부 설정', 'inputDetails', `${layout}<div>${toggles}</div>`)}`
+      : `<div class="fields">${pointer}${layout}</div>${toggles}`;
+  }
+
+  function outputPanel() {
+    const displayModes = [...Object.keys(displayPresets), '직접 설정'];
+    const customOpen = sessionState['session.displayMode'] === '직접 설정';
+    return `${panelGroup('디스플레이 및 영상 품질', `<div class="panel-controls">
+      <div class="monitor-choice">${monitorPicker()}</div>
+      <div>${optionButtons('session.displayMode', '화면 설정', displayModes)}
+      <div class="display-custom" id="display-custom" data-open="${customOpen}"${customOpen ? '' : ' inert'}><div class="display-custom-clip"><div class="panel-controls display-custom-inner">
+        ${optionButtons('session.scale', '화면 배율', screenScales)}
+        ${choice('session.resolution', '전송 해상도', transmissionResolutions)}
+        ${numberControl('session.zoom', '확대', '%', 100, 400, 100)}
+        <div class="line spread small"><span>호스트 화면 해상도</span><strong class="mono" data-summary="resolution"></strong></div>
+        <div class="actions">${button('목록 새로고침', 'preview-action', 'quiet', 'refresh')}${button('수신 기기에 화면 해상도 맞춤', 'preview-action', 'quiet')}</div>
+      </div></div></div></div>
+      <div class="actions display-tools">${button('회전', 'preview-action', 'quiet', 'refresh')}${button('전체 화면', 'preview-action', 'quiet', 'expand')}<button type="button" class="button quiet" data-action="toggle-sound" aria-pressed="${sessionState['session.sound']}">${icon('speaker')}소리</button></div>
+      <div class="number-grid display-stream">${numberControl('session.fps', '프레임 상한', 'FPS', 15, 120, 60)}${numberControl('session.mbps', '비트레이트 상한', 'Mbps', 1, 500, 12)}${numberControl('session.delay', '재생 지연 상한', 'ms', 0, 200, 60)}</div>
+      <p class="small">숫자를 위아래로 끌거나 클릭해 입력하세요.</p>
+    </div>${toggle('session.adaptive', '회선 상태에 맞춰 비트레이트 자동 조절')}`)}
+    ${panelFold('고급 영상 설정', 'video', `${optionButtons('session.codec', '코덱', ['자동', 'H.264', 'H.265', 'AV1'])}
+      ${choice('session.encoder', '인코더 프리셋', ['P1 · 속도 우선', 'P2 · 균형', 'P3 · 화질 우선'])}
+      <div>${toggle('session.cursor', '호스트 커서 표시')}</div>`)} `;
+  }
+
+  function syncDisplayMode(mode) {
+    const custom = document.getElementById('display-custom');
+    const open = mode === '직접 설정';
+    custom.dataset.open = String(open);
+    custom.inert = !open;
+    const [scale, resolution] = displayPresets[mode] ?? [custom.querySelector('[data-setting="session.scale"]:checked').value, custom.querySelector('[data-setting="session.resolution"]').value];
+    sessionState['session.scale'] = scale;
+    sessionState['session.resolution'] = resolution;
+  }
+
+  function shortcutGrid(commands) {
+    return `<div class="shortcut-grid">${commands.map(([title, mark]) => button(title, 'note-shortcut', 'quiet', mark)).join('')}</div>`;
+  }
+
+  function inputPanel() {
+    const shortcutEditor = `<div class="panel-controls">${choice('session.shortcutKey', '사용자 단축키', keyCodes)}
+      <div class="actions">${['Ctrl', 'Alt', 'Shift', 'Win'].map(key => `<button class="button quiet" type="button" data-modifier="${key}" aria-pressed="${Boolean(sessionState[`session.mod${key}`])}">${key}</button>`).join('')}${button('단축키 보내기', 'note-shortcut', 'primary')}</div></div>`;
+    return `${panelGroup('포인터 및 기본 입력', inputSettings('session'))}
+      ${panelGroup('Windows 단축키', `${shortcutGrid([['바탕 화면', 'monitor'], ['창 전환', 'layers'], ['Esc', 'keyboard'], ['작업 관리자', 'pulse'], ['탐색기', 'folder'], ['작업 보기', 'grid']])}
+        ${panelFold('모든 단축키', 'shortcuts', `${shortcutGrid([['Tab', 'keyboard'], ['Windows 키', 'grid'], ['Enter', 'keyboard'], ['Ctrl + Alt + Del', 'shield']])}${shortcutEditor}`)}`)}
+      ${panelGroup('클립보드', `${toggle('session.clipboard', '텍스트 클립보드 동기화')}
+        ${panelFold('클립보드 전송', 'clipboard', `<div class="actions">${button('Windows에서 가져오기', 'clipboard-get', 'quiet')}${button('이 기기 클립보드 보내기', 'preview-action', 'quiet')}</div>
+          <form class="fields" data-form="clipboard"><label class="field"><span>클립보드 텍스트</span><textarea placeholder="Windows로 보낼 텍스트를 입력하세요."></textarea></label><div class="actions"><button class="button primary" type="submit">${icon('copy')}Windows로 보내기</button></div></form>`)}`)}`;
+  }
+
+  function connectionPanel() {
+    const stats = [['지연 시간', '24 ms'], ['FPS', '60 FPS'], ['수신 해상도', '1920 × 1080'], ['현재 비트레이트', '8.4 Mbps']];
+    const diagnostics = [
+      ['호스트', demo.name], ['연결 경로', '직접 연결'], ['중계', '사용 안 함'], ['코덱', 'H.264'], ['미디어 암호화', 'SRTP'], ['입력 및 클립보드 암호화', 'DTLS'],
+      ['수신 · 디코딩 · 표시', '60 · 60 · 60 FPS'], ['최근 패킷 손실률', '0.02%'], ['최근 버퍼 대기', '2.1 ms'], ['최근 디코딩', '3.6 ms'],
+      ['지터', '0.7 ms'], ['누적 패킷 손실률', '0.08%'], ['드롭 프레임', '0'], ['평균 디코딩', '3.7 ms'], ['평균 지터 버퍼', '2.4 ms'], ['영상 수신부터 표시까지', '14.5 ms'], ['P95 표시 지연', '22.0 ms'],
+    ];
+    return `${panelGroup('연결 상태', `<div class="stat-grid">${stats.map(([title, value]) => `<div class="stat"><span class="small">${title}</span><strong class="mono">${value}</strong></div>`).join('')}</div>`, label('직접 연결'))}
+      ${panelGroup('전원 및 보안', `<div class="actions">${button('잠금', 'confirm-power', 'quiet', 'key')}${button('다시 시작', 'confirm-power', 'danger', 'refresh')}${button('종료', 'confirm-power', 'danger', 'power')}</div>
+      ${panelFold('보안 설정', 'security', `<div>${toggle('session.privacy', '호스트 화면 가리기', '복원 키: Ctrl + Alt + Shift + F12')}${toggle('session.hostMute', '호스트 스피커 음소거')}${toggle('session.lockEnd', '연결 종료 시 호스트 잠금')}</div>`)}`)}
+      ${panelFold('상세 연결 진단', 'diagnostics', `<table class="diagnostic-table" aria-label="상세 연결 진단"><tbody>${diagnostics.map(([title, value]) => `<tr><th scope="row">${title}</th><td>${value}</td></tr>`).join('')}</tbody></table>`)}`;
+  }
+
+  function session() {
+    const tabs = Object.entries(tools);
+    return `<main class="session" aria-label="${demo.name} 원격 화면">
+      <canvas class="remote-picture" width="1440" height="880" role="img" aria-label="원격 화면의 예시 작업 지도"></canvas>
+      <button class="session-toggle" type="button" data-action="toggle-rail" aria-expanded="false" aria-controls="session-tools" aria-label="제어 도구 열기" aria-keyshortcuts="F8">${logo()}</button>
+      <aside class="session-panel" id="session-tools" data-open="false" aria-labelledby="session-tools-title" inert>
+        <header class="panel-top"><div class="line">${logo()}<div class="copy"><h2 id="session-tools-title">원격 제어</h2><span class="small">${demo.name}</span></div></div>
+          <div class="line"><button type="button" class="button icon-only quiet" data-action="toggle-theme" aria-label="화면 테마 전환"></button><button type="button" class="button icon-only quiet" data-action="toggle-rail" aria-label="제어 도구 닫기">${icon('close')}</button></div>
+        </header>
+        <div class="session-rail" role="tablist" aria-label="원격 제어 도구" aria-orientation="${compactPanel.matches ? 'horizontal' : 'vertical'}">
+          ${tabs.map(([id, group]) => `<button type="button" id="tool-tab-${id}" class="tool-button" data-tool="${id}" role="tab" aria-controls="tool-panel-${id}" aria-selected="${id === activeTool}" tabindex="${id === activeTool ? 0 : -1}">${icon(group.icon)}${group.title}</button>`).join('')}
+        </div>
+        ${tabs.map(([id, group]) => `<div class="panel-body" id="tool-panel-${id}" role="tabpanel" aria-labelledby="tool-tab-${id}" tabindex="0"${id === activeTool ? '' : ' hidden'}>${group.render()}</div>`).join('')}
+        <footer class="panel-foot"><span class="small">F8 · 제어 도구</span>${button('연결 끊기', 'confirm-disconnect', 'danger', 'power')}</footer>
+      </aside>
+    </main>`;
+  }
+
+  function setPanel(id) {
+    stopScrubMotion();
+    endSegmentDrag();
+    if (document.activeElement.matches('[data-scrub-key]')) commitScrub(document.activeElement);
+    panelOffsets[activeTool] = document.getElementById(`tool-panel-${activeTool}`).scrollTop;
+    const order = Object.keys(tools);
+    const nextIndex = order.indexOf(id);
+    const previousIndex = order.indexOf(activeTool);
+    app.querySelector('.session-rail').style.setProperty('--tab-index', nextIndex);
+    activeTool = id;
+    app.querySelectorAll('[data-tool]').forEach(tab => {
+      const selected = tab.dataset.tool === id;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      const body = document.getElementById(tab.getAttribute('aria-controls'));
+      if (selected && nextIndex !== previousIndex) body.dataset.motion = nextIndex > previousIndex ? 'next' : 'previous';
+      else delete body.dataset.motion;
+      body.hidden = !selected;
+      if (selected) {
+        body.scrollTop = panelOffsets[id] ?? 0;
+        tab.focus({ preventScroll: true });
+      }
+    });
+    syncPanelSummaries();
+  }
+
+  function setToolbar(open) {
+    const panel = document.getElementById('session-tools');
+    if (!panel) return;
+    const toggle = app.querySelector('.session-toggle');
+    toolbarOpen = open;
+    panel.dataset.open = String(open);
+    panel.inert = !open;
+    toggle.inert = open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      requestAnimationFrame(() => { if (toolbarOpen) setPanel(activeTool); });
+    } else {
+      stopScrubMotion();
+      endSegmentDrag();
+      toggle.focus({ preventScroll: true });
+    }
+  }
+
+  function notify(message) {
+    clearTimeout(toastTimer);
+    toast.textContent = message;
+    toast.dataset.show = 'true';
+    toastTimer = setTimeout(() => { toast.dataset.show = 'false'; }, 2600);
+  }
+
+  function dialog(title, body, actions) {
+    modal.innerHTML = `<div class="card-title"><h2 id="modal-title">${title}</h2><button type="button" class="button icon-only" data-action="close-dialog" aria-label="닫기">${icon('close')}</button></div>${body}<div class="actions" style="margin-top:16px">${actions}</div>`;
+    modal.showModal();
+  }
+
+  function confirmDisconnect() {
+    dialog('연결 끊기', `<p class="section-text">${demo.name}의 예시 세션을 종료하고 접속기로 돌아갑니다.</p>`,
+      `${button('취소', 'close-dialog')}${button('연결 끊기', 'disconnect', 'primary', 'power')}`);
+  }
+
+  function beginConnection(control) {
+    if (connectionTimer !== undefined) return;
+    control.setAttribute('aria-busy', 'true');
+    control.textContent = '연결 중…';
+    dialog('연결 준비 중', `<p class="section-text">${demo.name}의 예시 화면을 여는 중입니다.</p>`, button('연결 취소', 'close-dialog'));
+    connectionTimer = setTimeout(() => {
+      connectionTimer = undefined;
+      if (modal.open) go('session/studio-pc');
+    }, 650);
+  }
+
+  function render(focusHeading = false) {
+    stopScrubMotion();
+    endSegmentDrag();
+    clearTimeout(connectionTimer);
+    clearTimeout(toastTimer);
+    connectionTimer = undefined;
+    toast.dataset.show = 'false';
+    if (modal.open) modal.close();
+    const { mode, page, section } = route();
+    const inSession = mode === 'session';
+    toolbarOpen = false;
+    activeTool = 'display';
+    for (const id of Object.keys(tools)) panelOffsets[id] = 0;
+    sessionState = { 'session.input': true, 'session.sound': true, 'session.clipboard': true, 'session.shortcutKey': 'D', 'session.modWin': true, 'session.encoder': 'P2 · 균형', 'session.monitor': '1', virtualMonitors: [2] };
+    for (const [key, value] of Object.entries(demo.state)) {
+      if (key.startsWith('viewer.') && key !== 'viewer.registered') {
+        sessionState[`session.${key.slice(7)}`] = value;
+      }
+    }
+    const scale = sessionState['session.scale'] ?? screenScales[0];
+    const resolution = sessionState['session.resolution'] ?? transmissionResolutions[0];
+    sessionState['session.displayMode'] = Object.keys(displayPresets).find(mode => {
+      const [presetScale, presetResolution] = displayPresets[mode];
+      return presetScale === scale && presetResolution === resolution;
+    }) ?? '직접 설정';
+    document.body.classList.toggle('in-session', inSession);
+    document.title = inSession ? `${demo.name} · Desklink` : `${pages[mode][page][1]} · Desklink 체험판`;
+    app.innerHTML = inSession ? session() : shell(mode, page);
+    applyTheme();
+    if (inSession) {
+      syncDisplayMode(sessionState['session.displayMode']);
+      syncPanelSummaries();
+    }
+    drawCanvases(app);
+    window.scrollTo(0, 0);
+    const target = section ? document.getElementById(`host-setting-${section}`) : null;
+    if (target) target.scrollIntoView({ block: 'start' });
+    if (focusHeading && !inSession) {
+      const heading = target ? target.querySelector('h2') : app.querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }
+
+  function updateHost(message, focusAction) {
+    render();
+    app.querySelector(`[data-action="${focusAction}"]`)?.focus({ preventScroll: true });
+    notify(message);
+  }
+
+  function confirmDemo(title, command) {
+    dialog(title, '<p class="section-text">이 작업은 체험판의 예시 상태에만 적용됩니다.</p>',
+      `${button('취소', 'close-dialog')}${button('확인', command, 'primary')}`);
+  }
+
+  const notes = {
+    'note-shortcut': '예시 단축키를 선택했습니다.',
+    'note-remote': '예시 전원 명령을 선택했습니다.',
+    'note-google': 'Google 계정 추가 화면은 체험판의 예시입니다.',
+    'note-power': 'Windows 전원 설정을 선택했습니다.',
+    diagnose: '예시 연결 상태를 확인했습니다.',
+  };
+  const actions = {
+    'preview-action': control => notify(`${control.textContent.trim()} 동작을 체험했습니다.`),
+    'confirm-power': control => dialog(`${control.textContent.trim()} 확인`, `<p class="section-text">${demo.name}에 보낼 예시 전원 명령입니다.</p>`, `${button('취소', 'close-dialog')}${button('확인', 'mock-confirm', 'primary')}`),
+    'mock-confirm': () => { modal.close(); notify('체험판에서 명령을 확인했습니다.'); },
+    connect: control => demo.state['host.direct'] ? beginConnection(control) : dialog('PC 승인 요청', `<p class="section-text">${demo.name}에서 승인받아 연결하는 예시입니다.</p>`, `${button('승인 후 연결', 'mock-connect', 'primary')}${button('취소', 'close-dialog')}`),
+    'existing-session': () => dialog('기존 연결', '<p class="section-text">다른 기기가 이 PC에 연결 중인 상황을 체험합니다.</p>', `${button('함께 보기', 'mock-view', 'primary')}${button('기존 연결 종료 후 연결', 'mock-connect')}${button('취소', 'close-dialog')}`),
+    'mock-connect': () => { modal.close(); go('session/studio-pc'); },
+    'mock-view': () => { demo.state['viewer.pointer'] = '보기 전용'; modal.close(); go('session/studio-pc'); },
+    'clipboard-get': () => {
+      const input = app.querySelector('[data-form="clipboard"] textarea');
+      input.value = 'Desklink 예시 클립보드';
+      input.closest('details').open = true;
+      syncPanelSummaries();
+      input.focus();
+      notify('예시 텍스트를 가져왔습니다.');
+    },
+    'register-device': () => { demo.state['viewer.registered'] = true; go('viewer/devices'); },
+    'confirm-device-remove': () => confirmDemo('컴퓨터 등록 해제', 'remove-device'),
+    'remove-device': () => { demo.state['viewer.registered'] = false; updateHost('예시 기기의 등록을 해제했습니다.', 'register-device'); },
+    'host-add-account': () => { demo.state['host.accountRemoved'] = false; updateHost('예시 Google 계정을 추가했습니다.', 'host-add-account'); },
+    'confirm-account-remove': () => confirmDemo('Google 계정 삭제', 'remove-account'),
+    'remove-account': () => { demo.state['host.accountRemoved'] = true; updateHost('예시 Google 계정을 삭제했습니다.', 'host-add-account'); },
+    'confirm-update': () => confirmDemo('호스트 업데이트', 'mock-confirm'),
+    'confirm-host-quit': () => confirmDemo('호스트 종료', 'mock-quit'),
+    'mock-quit': () => { demo.state['host.online'] = false; updateHost('예시 호스트를 종료했습니다.', 'confirm-host-quit'); },
+    'add-monitor': addMonitor,
+    'remove-monitor': removeMonitor,
+    'host-power': () => {
+      demo.state['host.online'] = !demo.state['host.online'];
+      updateHost(demo.state['host.online'] ? '예시 호스트를 시작했습니다.' : '예시 호스트를 중지했습니다.', 'host-power');
+    },
+    'host-restart': () => {
+      demo.state['host.online'] = true;
+      updateHost('예시 호스트를 다시 시작했습니다.', 'host-restart');
+    },
+    'host-allow': () => {
+      demo.approval = 'allowed';
+      updateHost('예시 연결 요청을 승인했습니다.', 'host-stop-session');
+    },
+    'host-deny': () => {
+      demo.approval = 'ended';
+      updateHost('예시 연결 요청을 거절했습니다.', 'host-reset-request');
+    },
+    'host-stop-session': () => {
+      demo.approval = 'ended';
+      updateHost('예시 세션을 종료했습니다.', 'host-reset-request');
+    },
+    'host-reset-request': () => {
+      demo.approval = 'waiting';
+      updateHost('예시 요청을 다시 표시했습니다.', 'host-allow');
+    },
+    'toggle-rail': () => setToolbar(!toolbarOpen),
+    'toggle-theme': () => setTheme(document.documentElement.dataset.theme === 'dark' ? '라이트' : '다크'),
+    'toggle-sound': control => {
+      sessionState['session.sound'] = !sessionState['session.sound'];
+      control.setAttribute('aria-pressed', String(sessionState['session.sound']));
+    },
+    'confirm-disconnect': confirmDisconnect,
+    'close-dialog': () => modal.close(),
+    disconnect: () => {
+      modal.close();
+      location.replace(defaultRoute);
+    },
+  };
+
+  function monitors() {
+    return [{ id: 1, name: '모니터 1', resolution: '1920 × 1080', primary: true },
+      ...sessionState.virtualMonitors.map(id => ({ id, name: `가상 모니터 ${id}`, resolution: '2560 × 1440' }))];
+  }
+
+  function monitorPicker() {
+    const rows = monitors().map(({ id, name, resolution, primary }) => `<div class="monitor-row">
+      <label class="monitor-pick"><input type="radio" name="session.monitor" data-setting="session.monitor" value="${id}"${sessionState['session.monitor'] === String(id) ? ' checked' : ''}>
+        ${copy(name, `<span class="monitor-resolution">${resolution} · </span>60 Hz${primary ? ' · 주 화면' : ''}`)}</label>
+      ${primary ? '' : `<button type="button" class="button icon-only quiet" data-action="remove-monitor" data-monitor="${id}" aria-label="${name} 제거">${icon('minus')}</button>`}
+    </div>`).join('');
+    return `<div class="line spread"><h4 id="monitor-title">출력할 모니터</h4><button type="button" class="button icon-only" data-action="add-monitor" aria-label="가상 모니터 추가"${sessionState.virtualMonitors.length >= 8 ? ' disabled' : ''}>${icon('add')}</button></div>
+      <div class="monitor-list" role="group" aria-labelledby="monitor-title">${rows}</div>`;
+  }
+
+  function updateMonitorPicker(focusSelector) {
+    const picker = app.querySelector('.monitor-choice');
+    picker.innerHTML = monitorPicker();
+    (picker.querySelector(focusSelector) ?? picker.querySelector('input:checked')).focus({ preventScroll: true });
+    syncPanelSummaries();
+  }
+
+  function addMonitor() {
+    const id = [2, 3, 4, 5, 6, 7, 8, 9].find(value => !sessionState.virtualMonitors.includes(value));
+    if (id === undefined) return;
+    sessionState.virtualMonitors.push(id);
+    sessionState.virtualMonitors.sort((a, b) => a - b);
+    updateMonitorPicker('[data-action="add-monitor"]:enabled');
+    notify(`예시 가상 모니터 ${id}를 추가했습니다.`);
+  }
+
+  function removeMonitor(control) {
+    const id = Number(control.dataset.monitor);
+    sessionState.virtualMonitors = sessionState.virtualMonitors.filter(value => value !== id);
+    if (sessionState['session.monitor'] === String(id)) sessionState['session.monitor'] = '1';
+    updateMonitorPicker('[data-action="add-monitor"]');
+    notify(`예시 가상 모니터 ${id}를 제거했습니다.`);
+  }
+
+  document.addEventListener('click', event => {
+    const control = event.target.closest('button[data-action], button[data-tool], button[data-modifier]');
+    if (!control) {
+      if (event.target === modal) modal.close();
+      if (event.target.matches('.remote-picture') && toolbarOpen) setToolbar(false);
+      return;
+    }
+    if (control.dataset.tool) {
+      setPanel(control.dataset.tool);
+      return;
+    }
+    if (control.dataset.modifier) {
+      const key = `session.mod${control.dataset.modifier}`;
+      sessionState[key] = !sessionState[key];
+      control.setAttribute('aria-pressed', String(sessionState[key]));
+      syncPanelSummaries();
+      return;
+    }
+    const action = control.dataset.action;
+    if (Object.hasOwn(actions, action)) actions[action](control);
+    else if (Object.hasOwn(notes, action)) notify(notes[action]);
+  });
+
+
+  function syncSegments(track) {
+    const inputs = Array.from(track.querySelectorAll('input[type="radio"]'));
+    track.style.setProperty('--segment-index', Math.max(0, inputs.findIndex(input => input.checked)));
+  }
+
+  function endSegmentDrag(commit = false) {
+    const drag = segmentDrag;
+    segmentDrag = undefined;
+    if (!drag?.started) return;
+    delete drag.track.dataset.dragging;
+    if (commit) {
+      const input = drag.inputs[Math.round(drag.index)];
+      input.focus({ preventScroll: true });
+      if (!input.checked) input.click();
+    }
+    syncSegments(drag.track);
+    if (drag.track.hasPointerCapture(drag.pointer)) drag.track.releasePointerCapture(drag.pointer);
+  }
+
+  app.addEventListener('pointerdown', event => {
+    const track = event.target.closest('.option-buttons');
+    if (!track || !event.isPrimary || event.button !== 0) return;
+    const inputs = Array.from(track.querySelectorAll('input[type="radio"]'));
+    if (inputs.length < 2) return;
+    endSegmentDrag();
+    const center = input => { const box = input.getBoundingClientRect(); return box.left + box.width / 2; };
+    const first = center(inputs[0]);
+    const step = (center(inputs.at(-1)) - first) / (inputs.length - 1);
+    if (step <= 0) return;
+    segmentDrag = { track, inputs, first, step, pointer: event.pointerId, x: event.clientX, y: event.clientY, started: false };
+  });
+
+  app.addEventListener('pointermove', event => {
+    const drag = segmentDrag;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    if (!drag.started) {
+      const horizontal = Math.abs(event.clientX - drag.x);
+      const vertical = Math.abs(event.clientY - drag.y);
+      if (vertical >= 6 && vertical > horizontal) { endSegmentDrag(); return; }
+      if (horizontal < 6) return;
+      drag.started = true;
+      drag.track.dataset.dragging = 'true';
+      drag.track.setPointerCapture(event.pointerId);
+    }
+    drag.index = Math.min(drag.inputs.length - 1, Math.max(0, (event.clientX - drag.first) / drag.step));
+    drag.track.style.setProperty('--segment-index', drag.index);
+  });
+
+  app.addEventListener('pointerup', event => {
+    if (segmentDrag?.pointer === event.pointerId) endSegmentDrag(true);
+  });
+
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    app.addEventListener(type, event => {
+      if (segmentDrag?.pointer === event.pointerId && (event.type === 'pointercancel' || event.target === segmentDrag.track)) endSegmentDrag();
+    });
+  }
+
+  function clampScrub(input, value) {
+    return Math.min(Number(input.max), Math.max(Number(input.min), value));
+  }
+
+  function writeScrub(input, value) {
+    const rounded = Math.round(clampScrub(input, value));
+    input.value = rounded;
+    stateFor(input.dataset.scrubKey)[input.dataset.scrubKey] = rounded;
+    return rounded;
+  }
+
+  function commitScrub(input) {
+    const saved = stateFor(input.dataset.scrubKey)[input.dataset.scrubKey] ?? Number(input.defaultValue);
+    return writeScrub(input, Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : saved);
+  }
+
+  function stopScrubMotion() {
+    cancelAnimationFrame(scrubFrame);
+    scrubDrag = undefined;
+  }
+
+  function coastScrub(drag, releasedAt) {
+    const decayTime = 135;
+    let previousTime = releasedAt;
+    function tick(time) {
+      const decay = Math.exp(-Math.max(0, time - previousTime) / decayTime);
+      const next = drag.value + drag.velocity * decayTime * (1 - decay);
+      drag.value = clampScrub(drag.input, next);
+      writeScrub(drag.input, drag.value);
+      drag.velocity *= decay;
+      previousTime = time;
+      if (next === drag.value && Math.abs(drag.velocity) >= .006) scrubFrame = requestAnimationFrame(tick);
+    }
+    scrubFrame = requestAnimationFrame(tick);
+  }
+
+  app.addEventListener('pointerdown', event => {
+    const control = event.target.closest('[data-scrub]');
+    if (!control || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    stopScrubMotion();
+    const input = control.querySelector('input');
+    scrubDrag = { input, pointer: event.pointerId, y: event.clientY, time: event.timeStamp, velocity: 0, value: commitScrub(input), moved: false };
+    control.setPointerCapture(event.pointerId);
+  });
+
+  app.addEventListener('pointermove', event => {
+    const drag = scrubDrag;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    const pixels = drag.y - event.clientY;
+    if (!drag.moved && Math.abs(pixels) < 5) return;
+    if (!drag.moved && document.activeElement.matches('[data-scrub-key]')) document.activeElement.blur();
+    const delta = pixels / 8;
+    const speed = Math.max(-.34, Math.min(.34, delta / Math.max(8, event.timeStamp - drag.time)));
+    drag.velocity = drag.moved ? .35 * drag.velocity + .65 * speed : speed;
+    drag.value = clampScrub(drag.input, drag.value + delta);
+    drag.y = event.clientY;
+    drag.time = event.timeStamp;
+    drag.moved = true;
+    writeScrub(drag.input, drag.value);
+  });
+
+  app.addEventListener('pointerup', event => {
+    const drag = scrubDrag;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    scrubDrag = undefined;
+    if (!drag.moved) {
+      drag.input.focus({ preventScroll: true });
+      drag.input.select();
+    } else if (event.timeStamp - drag.time < 95 && Math.abs(drag.velocity) >= .02 &&
+      !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      coastScrub(drag, event.timeStamp);
+    }
+  });
+
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    app.addEventListener(type, event => {
+      if (scrubDrag?.pointer === event.pointerId) stopScrubMotion();
+    });
+  }
+
+  app.addEventListener('focusin', event => {
+    if (event.target.matches('[data-scrub-key]')) stopScrubMotion();
+  });
+
+  app.addEventListener('focusout', event => {
+    if (event.target.matches('[data-scrub-key]')) commitScrub(event.target);
+  });
+
+  app.addEventListener('input', event => {
+    if (event.target.matches('[data-form="clipboard"] textarea')) syncPanelSummaries();
+  });
+
+  app.addEventListener('change', event => {
+    const input = event.target;
+    const segments = input.closest('.option-buttons');
+    if (segments) syncSegments(segments);
+    const key = input.dataset.setting;
+    if (!key) return;
+    if (key === 'app.theme') setTheme(input.value);
+    else stateFor(key)[key] = input.type === 'checkbox' ? input.checked : input.value;
+    if (key === 'session.displayMode') syncDisplayMode(input.value);
+    if (key.startsWith('session.')) syncPanelSummaries();
+    notify('체험판 설정을 변경했습니다.');
+  });
+
+  app.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.target.dataset.form;
+    if (form === 'clipboard') notify('예시 클립보드 보내기를 선택했습니다.');
+  });
+
+  modal.addEventListener('close', () => {
+    clearTimeout(connectionTimer);
+    connectionTimer = undefined;
+    const control = app.querySelector('[data-action="connect"][aria-busy]');
+    if (control) {
+      control.removeAttribute('aria-busy');
+      control.innerHTML = `${icon('arrow')}연결`;
+    }
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.target.matches('[data-scrub-key]') && (event.key === 'Enter' || event.key === 'Escape')) {
+      event.preventDefault();
+      if (event.key === 'Escape') {
+        const input = event.target;
+        input.value = stateFor(input.dataset.scrubKey)[input.dataset.scrubKey] ?? input.defaultValue;
+      }
+      event.target.blur();
+      return;
+    }
+    if (modal.open || route().mode !== 'session') return;
+    if (event.target.matches('[data-tool]')) {
+      const order = Object.keys(tools);
+      const index = order.indexOf(activeTool);
+      const previous = compactPanel.matches ? 'ArrowLeft' : 'ArrowUp';
+      const next = compactPanel.matches ? 'ArrowRight' : 'ArrowDown';
+      const step = { [previous]: order[(index + order.length - 1) % order.length], [next]: order[(index + 1) % order.length], Home: order[0], End: order.at(-1) };
+      if (Object.hasOwn(step, event.key)) {
+        event.preventDefault();
+        setPanel(step[event.key]);
+      }
+    }
+    if (event.key === 'F8') {
+      event.preventDefault();
+      setToolbar(!toolbarOpen);
+    }
+    if (event.key === 'Escape' && toolbarOpen) {
+      event.preventDefault();
+      setToolbar(false);
+    }
+  });
+
+  compactPanel.addEventListener('change', event => {
+    app.querySelector('.session-rail')?.setAttribute('aria-orientation', event.matches ? 'horizontal' : 'vertical');
+  });
+
+  systemTheme.addEventListener('change', applyTheme);
+
+  window.addEventListener('hashchange', () => render(true));
+  render();
+})();
+</script>
+</body>
+</html>

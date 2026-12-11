@@ -1,133 +1,71 @@
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Icon } from "./design";
 import type { Session } from "./session";
 
-type Display = {
-  id: string;
-  number: number;
-  width: number;
-  height: number;
-  primary: boolean;
-  virtual: boolean;
-};
-type Outputs = { outputs: Display[]; selected: string; driver: boolean; capacity:number };
+type Display = { id: string; number: number; primary: boolean; virtual: boolean };
+type Outputs = { outputs: Display[]; selected: string; driver: boolean; capacity: number; autoFit?: boolean };
 
-export function DisplayPanel({
-  session,
-  viewOnly,
-  allowHostChanges,
-}: {
-  session: Session;
-  viewOnly: boolean;
-  allowHostChanges: boolean;
+export function DisplayPanel({ session, viewOnly, allowHostChanges, active, displayFit, releaseInput }: {
+  session: Pick<Session, "tool">; viewOnly: boolean; allowHostChanges: boolean; active: boolean;
+  displayFit: () => { width: number; height: number; fps: number };
+  releaseInput: () => void;
 }) {
   const [state, setState] = useState<Outputs>();
-  const [count, setCount] = useState(1);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const sending = useRef(false);
+  const required = state?.outputs.find(output => output.primary) ?? state?.outputs[0];
+  const virtuals = state?.outputs.filter(output => output.virtual) ?? [];
+  const secondaryVirtuals = virtuals.filter(output => !output.primary && output !== required);
+  // The installed hosts accept a count, so a per-monitor removal is safe only with one possible target.
+  const removable = virtuals.length > 1 && secondaryVirtuals.length === 1 ? secondaryVirtuals[0] : undefined;
+  const canManage = !!state?.driver && !pending && !viewOnly && allowHostChanges;
   async function request(action: string, value = "") {
     if (sending.current) return;
     sending.current = true;
     setPending(true);
     setError("");
     try {
-      const next: Outputs = JSON.parse(
-        await session.tool(action, false, value),
-      );
-      if (!Array.isArray(next.outputs) || !next.outputs.length)
-        throw Error("호스트에서 출력 정보를 받지 못했습니다.");
+      if (action !== "outputs") releaseInput();
+      const next: Outputs = JSON.parse(await session.tool(action, false, value));
+      if (!Array.isArray(next.outputs) || !next.outputs.length) throw Error("호스트에서 출력 정보를 받지 못했습니다.");
       setState(next);
-      setCount(
-        Math.min(8, Math.max(1, next.outputs.filter((o) => o.virtual).length)),
-      );
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "디스플레이 요청에 실패했습니다.",
-      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "디스플레이 요청에 실패했습니다.");
+      if (action === "add-output") {
+        // Windows can create the output even when applying its mode fails.
+        try { setState(JSON.parse(await session.tool("outputs"))); } catch { /* Keep the last output list. */ }
+      }
     } finally {
       sending.current = false;
       setPending(false);
     }
   }
-  return (
-    <details
-      className="settings"
-      onToggle={(e) => {
-        if (e.currentTarget.open) void request("outputs");
-      }}
-    >
-      <summary>모니터</summary>
-      <div className="settingsGrid">
-        {state && (
-          <>
-            <label>
-              출력할 모니터
-              <select
-                value={state.selected}
-                disabled={pending}
-                onChange={(e) => void request("select-output", e.target.value)}
-              >
-                {state.outputs.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.virtual ? "가상 모니터" : "모니터"} {o.number} ·{" "}
-                    {o.width} × {o.height}
-                    {o.primary ? " · 주 화면" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {state.driver ? (
-              <label>
-                가상 모니터 수
-                <select
-                  value={count}
-                  disabled={pending || viewOnly || !allowHostChanges}
-                  onChange={(e) => setCount(Number(e.target.value))}
-                >
-                  {Array.from({length:state.capacity},(_,i)=>i+1).map((n) => (
-                    <option key={n} value={n}>
-                      {n}개
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <p>
-                가상 화면을 추가하려면 호스트에{" "}
-                <a
-                  href="https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  MttVDD 드라이버
-                </a>
-                를 설치하세요.
-              </p>
-            )}
-            {state.driver && state.capacity<2 && <small>여러 화면을 사용하려면 호스트에서 Prepare-VirtualMonitors.ps1을 한 번 실행하세요.</small>}
-          </>
-        )}
-        <div className="shortcutRow">
-          {state?.driver && (
-            <button
-              disabled={
-                pending ||
-                viewOnly ||
-                !allowHostChanges ||
-                count === state.outputs.filter((o) => o.virtual).length
-              }
-              onClick={() => void request("virtual-count", String(count))}
-            >
-              가상 화면 수 적용
-            </button>
-          )}
-          <button disabled={pending} onClick={() => void request("outputs")}>
-            목록 새로고침
-          </button>
-        </div>
-        {pending && <small role="status">호스트 디스플레이 확인 중…</small>}
-        {error && <p role="alert">{error}</p>}
-      </div>
-    </details>
-  );
+  const refresh = useEffectEvent(() => { void request("outputs"); });
+  useEffect(() => { if (active) refresh(); }, [active,session]);
+  return <div className="dockMonitors">
+    <div className="dockMonitorGrid">
+      {state?.outputs.map(output => {
+        const label = `모니터 ${output.number}`;
+        const selected = output.id === state.selected;
+        const removeHint = !output.virtual ? "Windows에서 물리 모니터의 연결을 변경할 수 있습니다."
+          : virtuals.length <= 1 ? "호스트는 가상 모니터 한 개를 유지합니다."
+          : output !== removable ? "현재 호스트는 여러 보조 가상 모니터 중 하나를 지정해 제거할 수 없습니다."
+          : !canManage ? "호스트의 모니터 관리 권한을 확인하세요." : `${label} 제거`;
+        return <div className="dockMonitor" key={output.id}>
+          <button type="button" className="dockMonitorSelect" aria-pressed={selected} disabled={pending}
+            onClick={() => void request("select-output", output.id)}><strong>{label}</strong>{selected && <Icon name="check" size={15}/>}</button>
+          {output !== required && <button type="button" className="dockMonitorRemove" aria-label={`${label} 제거`}
+            title={removeHint} disabled={!canManage || output !== removable}
+            onClick={() => void request("virtual-count", String(virtuals.length - 1))}><Icon name="close" size={13}/></button>}
+        </div>;
+      })}
+      {state?.driver && <button type="button" className="dockMonitorAdd" aria-label="가상 모니터 추가" title="가상 모니터 추가"
+        disabled={!canManage || virtuals.length >= Math.min(state.capacity,8)} onClick={() => state.autoFit
+          ? void request("add-output", JSON.stringify(displayFit()))
+          : void request("virtual-count", String(virtuals.length + 1))}><Icon name="plus" size={18}/></button>}
+    </div>
+    {pending && !state && <small role="status">호스트 디스플레이 확인 중…</small>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }

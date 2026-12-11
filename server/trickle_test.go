@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -18,8 +19,8 @@ func TestTrickleICEConnectsAfterRetry(t *testing.T) {
 	var settings webrtc.SettingEngine
 	settings.SetIncludeLoopbackCandidate(true)
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
-	peer := func() *webrtc.PeerConnection {
+	peer := func(settings webrtc.SettingEngine) *webrtc.PeerConnection {
+		api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 		pc, err := api.NewPeerConnection(webrtc.Configuration{})
 		if err != nil {
 			t.Fatal(err)
@@ -27,7 +28,13 @@ func TestTrickleICEConnectsAfterRetry(t *testing.T) {
 		t.Cleanup(func() { _ = pc.Close() })
 		return pc
 	}
-	viewer, host := peer(), peer()
+	viewer := peer(settings)
+	network, err := stdnet.NewNet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.SetNet(&videoDiagnosticNet{Net: network, trace: &videoDiagnostics{packetPath: new(videoPacketPath)}})
+	host := peer(settings)
 	dc, err := viewer.CreateDataChannel("control", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +70,7 @@ func TestTrickleICEConnectsAfterRetry(t *testing.T) {
 	dropped := false
 	delivered := make(chan struct{})
 	var deliver sync.Once
-	stop := exchangeICE(ctx, host, func(ctx context.Context, batch []webrtc.ICECandidateInit) ([]webrtc.ICECandidateInit, error) {
+	stop := exchangeICE(ctx, host, iceHostNetworks{}, func(ctx context.Context, batch []webrtc.ICECandidateInit) ([]webrtc.ICECandidateInit, error) {
 		if len(batch) > 0 && !dropped {
 			dropped = true
 			return nil, errors.New("transient signaling error")

@@ -6,6 +6,7 @@
 #include <mmdeviceapi.h>
 #include <vector>
 #include <windows.h>
+#include "stream-priority.h"
 
 int muteAudio() {
   if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
@@ -32,6 +33,7 @@ int muteAudio() {
 // This short-lived child owns the COM objects until the approved audio stream
 // ends.
 int captureAudio() {
+  StreamingThreadPriority priority(L"Audio");
   if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
     return 2;
   IMMDeviceEnumerator *devices{};

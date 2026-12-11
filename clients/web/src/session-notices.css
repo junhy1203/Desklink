@@ -1,0 +1,141 @@
+.sessionNotices {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  inset-block-end: calc(var(--session-keyboard-covered, 0%) + env(safe-area-inset-bottom, 0px) + 24px);
+  display: grid;
+  justify-items: center;
+  pointer-events: none;
+}
+
+.sessionNoticePosition {
+  grid-area: 1 / 1;
+  align-self: end;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 125ms ease-in, visibility 125ms;
+}
+
+.sessionNoticePosition[data-visible="true"] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 90ms ease-out;
+}
+
+.sessionMessagePosition {
+  transform: translateY(6px) scale(.94);
+  transform-origin: center bottom;
+  transition: transform 160ms ease-in, opacity 160ms ease-in, visibility 160ms;
+}
+
+.sessionMessagePosition[data-visible="true"] {
+  transform: none;
+  transition: transform 240ms cubic-bezier(.2,.75,.2,1.05), opacity 130ms ease-out;
+}
+
+.sessionNoticePosition[data-displaced="true"] { transition: none; }
+
+.sessionNoticeGlass {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid #b8ddf790;
+  border-radius: 999px;
+  background: #263c53;
+  color: #fff;
+  box-shadow: 0 5px 14px #14263c55;
+}
+
+@property --ime-selection-offset {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.imeSwitcher {
+  --cell-width: 43px;
+  --selection-height: 32px;
+  --selection-inset: 4px;
+  --selection-left: calc(var(--selection-inset) + var(--ime-selection-offset));
+  --selection-middle: calc(var(--cell-width) - var(--selection-height));
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, var(--cell-width));
+  grid-auto-rows: var(--selection-height);
+  padding: var(--selection-inset);
+  border-radius: 999px;
+  transition: --ime-selection-offset 115ms cubic-bezier(.25,.7,.35,1);
+}
+
+.imeSwitcher[data-first="false"] { --ime-selection-offset: var(--cell-width); }
+
+.imeSwitcherTrack, .imeSelectionClip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.imeSwitcherTrack {
+  --round-cap: radial-gradient(circle closest-side, #000 calc(100% - .35px), transparent 100%);
+  mask: linear-gradient(#000, #000) subtract,
+    linear-gradient(#000, #000) calc(var(--selection-left) + var(--selection-height) / 2) var(--selection-inset) /
+      var(--selection-middle) var(--selection-height) no-repeat,
+    var(--round-cap) var(--selection-left) var(--selection-inset) / var(--selection-height) var(--selection-height) no-repeat,
+    var(--round-cap) calc(var(--selection-left) + var(--selection-middle)) var(--selection-inset) /
+      var(--selection-height) var(--selection-height) no-repeat;
+}
+
+.imeSelectionClip { z-index: 1; overflow: clip; }
+
+.imeSelection {
+  --glass-tint: #2486ff;
+  position: absolute;
+  isolation: isolate;
+  inset: var(--selection-inset) auto auto var(--selection-inset);
+  width: var(--cell-width);
+  height: var(--selection-height);
+  border-radius: 999px;
+  clip-path: inset(0 round 999px);
+  background: #2486ffcc;
+  background: color-mix(in srgb, var(--glass-tint) 80%, transparent);
+  transform: translateX(var(--ime-selection-offset));
+}
+
+.imeLanguage {
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: #d9eafb;
+  font-size: 15px;
+  font-weight: 700;
+  transition: color 85ms ease;
+}
+
+.imeSwitcher[data-first="true"] .imeLanguage:nth-last-child(2),
+.imeSwitcher[data-first="false"] .imeLanguage:last-child { color: #fff; }
+
+.sessionMessage {
+  max-inline-size: min(420px, calc(100vw - 32px));
+  padding: 10px 17px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sessionNoticePosition, .sessionNoticePosition[data-visible="true"], .imeSwitcher, .imeLanguage { transition: none; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .imeSelection { background: #1261ca; }
+}
+
+@media (forced-colors: active) {
+  .sessionNoticeGlass { background: Canvas; border-color: CanvasText; color: CanvasText; }
+  .imeSelection { background: Highlight; forced-color-adjust: none; }
+  .imeLanguage { color: CanvasText; }
+  .imeSwitcher[data-first="true"] .imeLanguage:nth-last-child(2),
+  .imeSwitcher[data-first="false"] .imeLanguage:last-child { color: HighlightText; forced-color-adjust: none; }
+}

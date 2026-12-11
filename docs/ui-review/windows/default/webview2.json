@@ -1,0 +1,457 @@
+{
+  "source": "2026-12-06T05:23:58.127Z",
+  "flags": "default",
+  "captures": [
+    {
+      "file": "440x420-dark.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        440,
+        420
+      ],
+      "client": [
+        425,
+        382
+      ],
+      "dpi": 144,
+      "darkChrome": 1,
+      "printed": null,
+      "viewport": [
+        426,
+        383
+      ],
+      "documentWidth": 411,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 95,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 185,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "440x420-light.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        440,
+        420
+      ],
+      "client": [
+        425,
+        382
+      ],
+      "dpi": 144,
+      "darkChrome": 0,
+      "printed": null,
+      "viewport": [
+        426,
+        383
+      ],
+      "documentWidth": 411,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 95,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 185,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "850x620-dark.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        850,
+        620
+      ],
+      "client": [
+        835,
+        582
+      ],
+      "dpi": 144,
+      "darkChrome": 1,
+      "printed": null,
+      "viewport": [
+        836,
+        583
+      ],
+      "documentWidth": 821,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 281,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 227,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 159,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "850x620-light.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        850,
+        620
+      ],
+      "client": [
+        835,
+        582
+      ],
+      "dpi": 144,
+      "darkChrome": 0,
+      "printed": null,
+      "viewport": [
+        836,
+        583
+      ],
+      "documentWidth": 821,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 281,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 227,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 159,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "1280x800-dark.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        1280,
+        800
+      ],
+      "client": [
+        1265,
+        762
+      ],
+      "dpi": 144,
+      "darkChrome": 1,
+      "printed": null,
+      "viewport": [
+        1266,
+        763
+      ],
+      "documentWidth": 1266,
+      "active": "호스트 설정",
+      "colorScheme": "dark",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 311,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 375,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 258,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    },
+    {
+      "file": "1280x800-light.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        1280,
+        800
+      ],
+      "client": [
+        1265,
+        762
+      ],
+      "dpi": 144,
+      "darkChrome": 0,
+      "printed": null,
+      "viewport": [
+        1266,
+        763
+      ],
+      "documentWidth": 1266,
+      "active": "호스트 설정",
+      "colorScheme": "light",
+      "activeRouteGlass": true,
+      "canvases": [
+        {
+          "width": 311,
+          "height": 140,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 375,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 258,
+          "height": 119,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        },
+        {
+          "width": 56,
+          "height": 78,
+          "visible": true
+        }
+      ],
+      "hardware": true
+    }
+  ],
+  "stages": [
+    "home",
+    "settings",
+    "quality",
+    "accounts",
+    "diagnostics",
+    "about",
+    "size 440x420",
+    "theme dark",
+    "theme light",
+    "size 850x620",
+    "theme dark",
+    "theme light",
+    "size 1280x800",
+    "theme dark",
+    "theme light"
+  ],
+  "runtime": "Edg/158.0.4370.61",
+  "bridge": true,
+  "initialWindow": {
+    "title": "Desklink - Windows 호스트",
+    "process": "DesklinkDashboard",
+    "outer": [
+      920,
+      650
+    ],
+    "client": [
+      905,
+      612
+    ],
+    "dpi": 144,
+    "darkChrome": 1,
+    "printed": null
+  },
+  "home": [
+    {
+      "file": "home-440x420-dark.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        440,
+        420
+      ],
+      "client": [
+        425,
+        382
+      ],
+      "dpi": 144,
+      "darkChrome": 1,
+      "printed": null
+    },
+    {
+      "file": "home-920x650-light.png",
+      "title": "Desklink - Windows 호스트",
+      "process": "DesklinkDashboard",
+      "outer": [
+        920,
+        650
+      ],
+      "client": [
+        905,
+        612
+      ],
+      "dpi": 144,
+      "darkChrome": 0,
+      "printed": null
+    }
+  ],
+  "fullWindow": {
+    "title": "Desklink - Windows 호스트",
+    "process": "DesklinkDashboard",
+    "outer": [
+      920,
+      650
+    ],
+    "client": [
+      905,
+      612
+    ],
+    "dpi": 144,
+    "darkChrome": 0,
+    "printed": true
+  },
+  "requests": [
+    "status",
+    "quality",
+    "logs"
+  ],
+  "errors": []
+}

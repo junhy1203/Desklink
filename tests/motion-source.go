@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 	"syscall"
 )
 
@@ -16,12 +17,26 @@ func main() {
 	source := regexp.MustCompile(`^gfxcapture=.*:max_framerate=(\d+):.*:width=(\d+):height=(\d+):`)
 	synthetic := false
 	for i, arg := range args {
+		// The host probes NVENC with a generated color frame before offering AV1.
+		if arg == "color=s=320x240" {
+			synthetic = true
+			break
+		}
 		if m := source.FindStringSubmatch(arg); m != nil {
 			scene := fmt.Sprintf("testsrc2=s=%sx%s:r=%s,noise=alls=60:allf=t+u", m[2], m[3], m[1])
-			args[i] = scene
-			// Pace synthetic capture at the monitor frame rate.
-			n := i - 3
-			args = append(append(append([]string{}, args[:n]...), "-re"), args[n:]...)
+			if i > 0 && args[i-1] == "-filter_complex" {
+				_, cadence, ok := strings.Cut(arg, ",")
+				if !ok {
+					fmt.Fprintln(os.Stderr, "missing capture cadence filter")
+					os.Exit(2)
+				}
+				args[i] = scene + ",realtime," + cadence
+			} else {
+				// Older comparison hosts pace the lavfi input device with -re.
+				args[i] = scene
+				n := i - 3
+				args = append(append(append([]string{}, args[:n]...), "-re"), args[n:]...)
+			}
 			synthetic = true
 			break
 		}

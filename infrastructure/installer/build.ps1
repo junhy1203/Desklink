@@ -2,10 +2,11 @@
 param(
     [Parameter(Mandatory)][string]$Payload,
     [Parameter(Mandatory)][string]$Destination,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.3'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path (Split-Path $PSScriptRoot)
+if (!$Version) { $Version = (Get-Content (Join-Path $root 'server/VERSION') -Raw).Trim() }
 $payloadRoot = (Resolve-Path -LiteralPath $Payload).Path
 $destinationPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 $tools = Join-Path $root 'build\wix-3.14.1'

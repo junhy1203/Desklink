@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { cloud, identity, iPadApp, login, onlineApp, service, type Device } from "./cloud";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { cloud, deskLoginFailed, identity, iPadApp, login, onlineApp, remoteLoginFailed, service, type Device } from "./cloud";
 import { Icon, Logo, ThemeSetting, useTheme } from "./design";
-import "./dashboard.css";
+import { AppBar, SettingsBook } from "./workbench";
+import { clientVersionLabel } from "./version";
+import { useOpticalControls } from "./glass";
+const DeviceMenu = lazy(() => import("./device-menu"));
 
 const navigation = [
   ["devices", "내 컴퓨터", "computer"],
-  ["favorites", "즐겨찾기", "star"],
-  ["register", "기기 등록", "add"],
   ["settings", "설정", "settings"],
   ["help", "도움말", "help"],
 ] as const;
@@ -14,21 +15,29 @@ type Page = (typeof navigation)[number][0];
 const nativeAndroid = navigator.userAgent.includes("DesklinkAndroid/");
 const nativeApp = nativeAndroid || iPadApp;
 const downloadRoot = !onlineApp ? "https://word.junhyuk.site/desklink/" :
+  location.pathname.startsWith("/remote/") ? "/remote/" :
   location.pathname.startsWith("/desklink/") ? "/desklink/" : "/";
 const windowsDownload = downloadRoot + "Desklink-Windows.msi";
 const androidDownload = downloadRoot + "desklink-downloads/Desklink.apk";
 
-export function Dashboard({ connect, preferences, direct, hidden, status }: {
+export function Dashboard({ connect, quality, input, direct, hidden, status, retry }: {
   connect: (id: string, name: string) => void;
-  preferences: ReactNode;
+  quality: ReactNode;
+  input: ReactNode;
   direct: ReactNode;
   hidden: boolean;
   status: string;
+  retry?: () => void;
 }) {
+  const opticalMenus = useOpticalControls();
   const initialLink = useRef(new URLSearchParams(location.hash.slice(1)));
   const [page, setPage] = useState<Page>("devices");
   const [registration, setRegistration] = useState(false);
+  const [query, setQuery] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
   const [advanced, setAdvanced] = useState(false);
+  useEffect(() => { if (registration || advanced) dialog.current?.showModal(); }, [registration, advanced]);
+  const closeDialog = () => { setRegistration(false); setAdvanced(false); };
   const [address, setAddress] = useState("");
   const [linked, setLinked] = useState(false);
   const [email, setEmail] = useState("");
@@ -36,12 +45,9 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
   const [devices, setDevices] = useState<Device[]>([]);
   const [phase, setPhase] = useState<"loading" | "online" | "error" | "signed-out">("loading");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(remoteLoginFailed || deskLoginFailed ? "Google 로그인을 완료하지 못했습니다. 다시 시도하세요." : "");
   const [pending, setPending] = useState(false);
   const writing = useRef(false);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [sort, setSort] = useState("online");
   const [theme, setTheme] = useTheme();
   const active = useRef(false);
   const generation = useRef(0);
@@ -160,44 +166,29 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
   }
 
   const openRegister = () => { setRegistration(true); setNotice(""); };
-  const navigate = (next: Page) => next === "register" ? openRegister() : setPage(next);
+  const navigate = (next: Page) => setPage(next);
   const link = initialLink.current;
   const pendingLink = onlineApp && link.has("link") && !linked;
-  const count = devices.filter(device => device.online).length;
+  const search = query.trim().toLocaleLowerCase();
   const title = navigation.find(([id]) => id === page)?.[1];
-  const list = devices.filter(device => {
-    const os = device.os || "Windows";
-    return (page !== "favorites" || device.favorite) &&
-      (filter === "all" || device.online === (filter === "online")) &&
-      (device.name + " " + os).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
-  }).sort((a, b) => (sort === "online" ? Number(b.online) - Number(a.online) : 0) ||
+  const list = devices.filter(device => (device.name + " " + (device.os || "Windows")).toLocaleLowerCase().includes(search)).sort((a, b) => Number(b.online) - Number(a.online) ||
     a.name.localeCompare(b.name, "ko", { numeric: true }));
 
-  return <div ref={shell} className="deskShell" hidden={hidden} data-android={nativeAndroid || undefined}>
-    <aside className="deskSidebar">
-      <div className="deskBrand"><Logo /> <span>Desklink</span></div>
-      <nav aria-label="작업 공간">
-        {navigation.map(([id, label, icon]) => <button key={id} aria-current={page === id ? "page" : undefined}
-          onClick={() => navigate(id)}><Icon name={icon} />{label}</button>)}
-      </nav>
-    </aside>
-    <main className="deskWorkspace" onTouchStart={event => {
-      pullStart.current = window.scrollY === 0 && event.touches.length === 1 ? event.touches[0].clientY : null;
-    }} onTouchEnd={event => {
-      const start = pullStart.current;
-      pullStart.current = null;
-      const end = event.changedTouches[0]?.clientY;
-      if (onlineApp && start !== null && end !== undefined && window.scrollY === 0 && end - start > 78 && !writing.current)
-        void refresh();
-    }}>
-      <header className="deskTop">
-        <div className="deskBrand"><Logo size={32} /><span>Desklink</span></div>
-        <div className="deskWelcome">
-          <strong>{email ? "안녕하세요, " + email.split("@")[0] + "님" : "Desklink"}</strong>
-          <p>등록된 컴퓨터에 원격으로 연결하고 관리하세요.</p>
-        </div>
-        <div className="deskTopActions">
-          <button className="deskIcon" aria-label="화면 설정" onClick={() => setPage("settings")}><Icon name="settings" /></button>
+  const addressForm = <form className="addressForm" onSubmit={event => {
+    event.preventDefault();
+    setError("");
+    if (nativeApp) { location.assign("desklink-app://direct?address=" + encodeURIComponent(address.trim())); return; }
+    try {
+      const url = new URL(address.trim());
+      const loopback = ["localhost","127.0.0.1","[::1]"].includes(url.hostname);
+      if (url.username || url.password || !(url.protocol === "https:" || (loopback && url.protocol === "http:"))) throw Error();
+      location.assign(url.origin + "/");
+    } catch { setError("HTTPS 호스트 주소를 입력하세요. 이 기기의 로컬 호스트는 HTTP도 사용할 수 있습니다."); }
+  }}><label htmlFor="direct-address">호스트 주소</label><input id="direct-address" type="url" inputMode="url"
+    autoComplete="off" placeholder="https://호스트:포트" value={address} onChange={e => setAddress(e.target.value)} required/>
+    <button className="deskButton primary" disabled={!address.trim()}>호스트 열기</button></form>;
+  return <div ref={shell} className="appShell" hidden={hidden}>
+    <AppBar pages={navigation} current={page} choose={navigate} label="작업 공간" account={<>
           {onlineApp && (email ? <details ref={profile} className="deskProfile">
             <summary aria-label="계정 프로필">
               <span className="deskAvatar">{email[0].toUpperCase()}</span>
@@ -208,27 +199,17 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
               <a href="https://myaccount.google.com/" target="_blank" rel="noreferrer">Google 계정 관리</a>
               <button onClick={signIn} disabled={pending}>Google 계정 전환</button>
             </div>
-          </details> : <button className="deskButton" onClick={signIn} disabled={pending}>Google로 로그인</button>)}
-        </div>
-      </header>
-
-      {onlineApp && (page === "devices" || page === "favorites") ? <div className="deskColumns">
-        <section className="deskInventory" aria-label={title}>
-          <div className="deskMobileTitle"><h1>{title}</h1><p>등록한 컴퓨터에 원격으로 연결하세요.</p></div>
-          {email && <div className="deskSummary" aria-label="컴퓨터 상태 요약">
-            {([["등록된 컴퓨터", devices.length, "total"], ["온라인", count, "online"], ["오프라인", devices.length - count, "offline"]] as const)
-              .map(([label, amount, kind]) => <div className="deskMetric" key={kind}>
-                <span className={"deskMetricIcon " + kind}>{kind === "total" ? <Icon name="computer" /> : <i />}</span>
-                <div><span>{label}</span><strong>{amount}대</strong></div>
-              </div>)}
-          </div>}
-          <div className="deskListHead">
-            <div><h1>{title}</h1><p>{page === "favorites" ? "즐겨찾기한 컴퓨터를 모아 봅니다." : "등록한 컴퓨터에 원격으로 연결하세요."}</p></div>
-            <button className="deskButton primary" onClick={openRegister}><Icon name="plus" size={18} />컴퓨터 등록</button>
-          </div>
-          {pendingLink && <div className="deskNotice">
-            <h2>이 계정에 PC 추가</h2>
-            <p>{link.get("name")}에서 직접 시작한 요청인지 확인하세요.</p>
+          </details> : page !== "devices" && <button className="deskButton" onClick={signIn} disabled={pending}>Google로 로그인</button>)}
+    </>}/>
+    <main className="libraryWorkspace" onTouchStart={event => {
+      pullStart.current = window.scrollY === 0 && event.touches.length === 1 ? event.touches[0].clientY : null;
+    }} onTouchEnd={event => {
+      const start = pullStart.current; pullStart.current = null;
+      if (onlineApp && page === "devices" && start !== null && window.scrollY === 0 && event.changedTouches[0]?.clientY - start > 78 && !writing.current) void refresh();
+    }}>
+      {page === "devices" && onlineApp ? <>
+        {pendingLink && <div className="linkRequest">
+            <Icon name="shield"/><div><strong>이 계정에 PC 추가</strong><p>{link.get("name")}에서 직접 시작한 요청인지 확인하세요.</p></div>
             <button className="deskButton primary" disabled={!email || pending} onClick={() => act(async () => {
               await cloud("link", { verifier: link.get("link"), name: link.get("name") });
               history.replaceState(null, "", location.pathname + location.search);
@@ -237,119 +218,79 @@ export function Dashboard({ connect, preferences, direct, hidden, status }: {
               await refresh();
             })}>이 PC 등록</button>
           </div>}
-          {email && <>
-            <div className="deskFilters">
-              <label className="deskSearch"><Icon name="search" /><input type="search" aria-label="컴퓨터 검색" placeholder="컴퓨터 검색 (이름, OS)" value={search} onChange={event => setSearch(event.target.value)} /></label>
-              <select aria-label="상태 필터" value={filter} onChange={event => setFilter(event.target.value)}>
-                <option value="all">모든 상태</option><option value="online">온라인</option><option value="offline">오프라인</option>
-              </select>
-              <select aria-label="정렬" value={sort} onChange={event => setSort(event.target.value)}><option value="online">온라인 우선</option><option value="name">이름순</option></select>
-              <button className="deskIcon" aria-label="새로고침" disabled={pending} onClick={() => refresh()}><Icon name="refresh" /></button>
-              <button className="deskButton primary deskMobileRegister" onClick={openRegister}><Icon name="plus" size={18} />등록</button>
-            </div>
-            {list.length > 0 && <div className="deskTable">
-              <div className="deskTableHead"><span>컴퓨터</span><span>상태</span><span>운영체제</span><span>작업</span></div>
-              {list.map(device => <div className="deskDevice" key={device.id}>
-                <div className="deskDeviceName">
-                  <span className={"deskDeviceIcon" + (device.online ? " online" : "")}><Icon name="computer" size={24} /></span>
-                  <div><strong>{device.name}</strong><small>{device.os || "Windows"}</small>
-                    <span className={"deskPresence" + (device.online ? " online" : "")}><i />{device.online ? "온라인" : "오프라인"}</span></div>
+        {email ? <>
+          <div className="pageHeading"><h1>{title}</h1><button className="deskButton" onClick={openRegister}><Icon name="plus" size={16}/>기기 등록</button></div>
+          <div className="deviceBrowser">
+            <section className="deviceIndex" aria-label="등록한 기기">
+              <div className="indexTools"><label className="deskSearch"><Icon name="search" size={17}/>
+                <input type="search" aria-label="기기 검색" placeholder="기기 검색" value={query} onChange={e => setQuery(e.target.value)}/></label>
+                <button className="deskIcon" aria-label="새로고침" disabled={pending} onClick={() => refresh()}><Icon name="refresh" size={17}/></button></div>
+              {list.map(device => {
+                const forget = <button type="button" className="deskButton hostDanger" disabled={pending} onClick={() => act(async () => {
+                  if (confirm(device.name + "의 계정 등록을 해제할까요?")) { await cloud("forget", {device:device.id}); await refresh(); }
+                })}>등록 해제</button>;
+                const menu = <details className="deskDeviceMenu">
+                  <summary className="deskIcon" aria-label={device.name + " 더보기"}><Icon name="more" size={17}/></summary>
+                  <div className="deskPopover">{forget}</div>
+                </details>;
+                return <article key={device.id} className="deviceRow" aria-label={device.name}>
+                <span className="deviceGlyph"><Icon name="computer" size={21}/></span>
+                <div className="deviceSummary"><h2>{device.name}</h2><p>{device.os || "Windows"}
+                  {device.online && !device.allowKeyless && <> · 호스트 업데이트 필요</>}</p></div>
+                <span className="devicePresence"><i className={"statusDot" + (device.online ? " on" : "")}/>{device.online ? "온라인" : "오프라인"}</span>
+                <div className="deviceActions">
+                  <button className="deskButton" disabled={!device.online || !device.allowKeyless || pending || phase !== "online"}
+                    onClick={() => connect(device.id, device.name)}>연결</button>
+                  {opticalMenus ? <Suspense fallback={menu}><DeviceMenu device={device.name}>{forget}</DeviceMenu></Suspense> : menu}
                 </div>
-                <span className={"deskPresence deskDesktopCell" + (device.online ? " online" : "")}><i />{device.online ? "온라인" : "오프라인"}</span>
-                <span className="deskDesktopCell deskOS">{device.os || "Windows"}</span>
-                <div className="deskDeviceActions">
-                  <button className="deskIcon deskStar" aria-label={device.name + " 즐겨찾기"} aria-pressed={Boolean(device.favorite)}
-                    disabled={pending || device.favorite === undefined} onClick={() => act(async () => {
-                      await cloud("favorite", { device: device.id, favorite: !device.favorite });
-                      await refresh();
-                    })}><Icon name="star" size={19} /></button>
-                  <button className="deskButton primary" disabled={!device.online || pending || phase !== "online"} onClick={() => connect(device.id, device.name)}><Icon name="link" size={17} />연결</button>
-                  <details className="deskDeviceMenu">
-                    <summary className="deskIcon" aria-label={device.name + " 더보기"}><Icon name="more" /></summary>
-                    <div className="deskPopover">
-                      <button className="danger" disabled={pending} onClick={() => act(async () => {
-                        if (confirm(device.name + "의 계정 등록을 해제할까요?")) {
-                          await cloud("forget", { device: device.id });
-                          await refresh();
-                        }
-                      })}>등록 해제</button>
-                    </div>
-                  </details>
-                </div>
-              </div>)}
-            </div>}
-          </>}
-          {(phase !== "online" || !list.length) && <div className="deskEmpty">
-            <span className="deskDeviceIcon"><Icon name={page === "favorites" ? "star" : "computer"} size={25} /></span>
-            <strong>{phase === "loading" ? "컴퓨터 목록을 불러오는 중" :
-              phase === "error" ? "컴퓨터 목록을 불러올 수 없습니다" :
-              !email ? "Google 계정으로 내 컴퓨터를 찾으세요" :
-              page === "favorites" ? "표시할 즐겨찾기가 없습니다" : devices.length ? "조건에 맞는 컴퓨터가 없습니다" : "등록된 컴퓨터가 없습니다"}</strong>
-            {phase === "error" && <button className="deskButton" onClick={() => refresh()}>다시 시도</button>}
-            {phase === "signed-out" && <><p>Windows 호스트에 등록한 Google 계정을 사용하세요.</p>
-              <button className="deskButton deskEmptyRegister" onClick={openRegister}>컴퓨터 등록</button></>}
-            {phase === "online" && page === "favorites" && devices.some(device => device.favorite === undefined) &&
-              <p>연결된 서버에서 즐겨찾기 동기화를 제공하지 않습니다.</p>}
-          </div>}
-        </section>
-        <aside className="deskRail">
-          <section className="deskCard">
-            <div className="deskCardHeading"><span className="deskMetricIcon total"><Icon name="bolt" /></span><h2>빠른 작업</h2></div>
-            <button className="deskTask" onClick={openRegister}><Icon name="add" /><span><strong>새 컴퓨터 등록</strong><small>원격으로 사용할 컴퓨터를 추가합니다.</small></span><Icon name="next" size={16} /></button>
-            <a className="deskTask" href={windowsDownload} download><Icon name="download" /><span><strong>Windows 호스트 다운로드</strong><small>연결할 컴퓨터에 호스트를 설치합니다.</small></span><Icon name="next" size={16} /></a>
-            {androidAvailable && <a className="deskTask" href={androidDownload} download><Icon name="phone" /><span><strong>Android 앱 다운로드</strong><small>Android에서 원격으로 연결합니다.</small></span><Icon name="next" size={16} /></a>}
-          </section>
-          {phase === "online" && <section className="deskCard">
-            <div className="deskCardHeading"><span className="deskMetricIcon online"><Icon name="check" /></span><h2>서비스 상태</h2></div>
-            <div className="deskHealthy"><Icon name="check" size={18} />기기 목록 서버 응답 정상</div>
-          </section>}
-        </aside>
-      </div> : <section className="deskSimple">
-        <h1>{title}</h1>
-        {page === "settings" ? <div className="deskCard deskPreferences">
-          <ThemeSetting theme={theme} change={setTheme} />
-          {preferences}
-          {nativeApp && onlineApp && <div className="deskAdvanced">
-            <button className="deskButton" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>고급 연결</button>
-            {advanced && <form onSubmit={event => {
-              event.preventDefault();
-              setError("");
-              location.assign("desklink-app://direct?address=" + encodeURIComponent(address.trim()));
-            }}>
-              <label htmlFor="direct-address">호스트 주소</label>
-              <input id="direct-address" type="url" inputMode="url" autoComplete="off"
-                placeholder="https://호스트:포트" value={address} onChange={event => setAddress(event.target.value)} required />
-              <button className="deskButton primary" disabled={!address.trim()}>호스트 열기</button>
-            </form>}
-          </div>}
-          <button className="deskButton deskHelpLink" onClick={() => setPage("help")}>도움말</button>
-        </div> : page === "help" ? <div className="deskCard">
-          <h2>Windows 호스트에 연결하기</h2>
-          <p>연결할 컴퓨터에서 Desklink 호스트를 열고 Google 계정으로 등록하세요. 같은 계정으로 로그인한 뒤 온라인 컴퓨터를 선택하세요.</p>
-          <a href={windowsDownload} download>Windows 호스트 다운로드</a>
+              </article>; })}
+              {!list.length && <p className="indexEmpty">{query ? "검색 결과가 없습니다." : phase === "loading" ? "기기를 불러오는 중…" : "등록된 기기가 없습니다."}
+                {query && <button onClick={() => setQuery("")}>검색 지우기</button>}</p>}
+              <button className="directLink" onClick={() => setAdvanced(true)}><Icon name="link" size={17}/>주소로 직접 연결<Icon name="next" size={13}/></button>
+            </section>
+          </div>
+        </> : <section className="pairingScene">
+          <div className="sceneCopy"><Logo size={45}/><h1>내 컴퓨터에 연결</h1>
+            <p>Windows 호스트에 등록한 Google 계정으로 로그인하세요.</p>
+            <button className="deskButton primary" onClick={signIn} disabled={pending}>Google로 로그인<Icon name="next" size={16}/></button>
+            <div className="sceneLinks"><button onClick={openRegister}>기기 등록</button><button onClick={() => setAdvanced(true)}>주소로 직접 연결</button></div></div>
+        </section>}
+        {phase === "error" && <p className="feedback" role="alert">컴퓨터 목록을 불러올 수 없습니다. <button onClick={() => refresh()}>다시 시도</button></p>}
+      </> : page === "settings" ? <>
+        <div className="pageHeading"><h1>설정</h1></div>
+        <SettingsBook groups={[
+          {id:"display",name:"디스플레이 및 영상",icon:"computer",content:quality},
+          {id:"input",name:"입력",icon:"pointer",content:input},
+          {id:"appearance",name:"외관",icon:"sun",content:<ThemeSetting theme={theme} change={setTheme}/>},
+          ...(onlineApp ? [{id:"network",name:"직접 연결",icon:"link" as const,content:addressForm}] : [])
+        ]}/>
+      </> : page === "help" ? <section className="supportPage">
+        <div className="pageHeading"><h1>도움말</h1><small>{clientVersionLabel}</small></div>
+        <div className="guide"><div><h2>Windows 호스트에 연결하기</h2>
+          <ol><li>연결할 컴퓨터에 Desklink 호스트를 설치합니다.</li><li>호스트에서 Google 계정을 추가하고 이 PC를 등록합니다.</li><li>같은 계정의 내 컴퓨터 목록에서 연결을 선택합니다.</li></ol>
+          <a className="deskButton" href={windowsDownload} download><Icon name="download" size={16}/>Windows 호스트 다운로드</a>
           {nativeAndroid && <p><a href={service}>브라우저에서 내 컴퓨터 열기</a></p>}
-          {androidAvailable && <p><a href={androidDownload} download>Android 앱 다운로드</a></p>}
-        </div> : page === "favorites" ? <div className="deskCard"><a href={service}>Google 계정으로 즐겨찾기 보기</a></div>
-          : <div className="deskDirect">{direct}<a href={service}>Google 계정으로 내 PC 찾기</a></div>}
-      </section>}
-      {error && <p className="deskFeedback" role="alert">{error}</p>}
+          {androidAvailable && <p><a href={androidDownload} download>Android 앱 다운로드</a></p>}</div></div>
+      </section> : <div className="pairingScene"><div className="sceneCopy">{direct}<div className="sceneLinks"><a href={service}>내 PC 찾기</a><button onClick={openRegister}>기기 등록</button></div></div></div>}
+      {error && !advanced && !registration && <p className="deskFeedback" role="alert">{error}</p>}
       {notice && <p className="deskFeedback" aria-live="polite">{notice}</p>}
-      <p role="status" className={status === "연결 대기" ? "srOnly" : "deskFeedback"}>{status}</p>
+      <div className={status === "연결 대기" ? "srOnly" : "deskFeedback sessionResult"}>
+        <p role="status">{status}</p>
+        {retry && <button className="deskButton" onClick={retry}>다시 연결</button>}
+      </div>
     </main>
-    <nav className="deskMobileNav" aria-label="모바일 작업 공간">
-      {navigation.filter(([id]) => id === "devices" || id === "favorites" || id === "settings")
-        .map(([id, label, icon]) => <button key={id} aria-current={page === id ? "page" : undefined}
-          onClick={() => navigate(id)}><Icon name={id === "devices" ? "home" : icon} />{label}</button>)}
-    </nav>
-    {registration && <div className="deskModalBackdrop" onClick={() => setRegistration(false)}>
-      <section className="deskModal" role="dialog" aria-modal="true" aria-label="컴퓨터 등록"
-        onClick={event => event.stopPropagation()} onKeyDown={event => {
-          if (event.key === "Escape") setRegistration(false);
-        }}>
-        <div className="deskCardHeading"><Logo size={32} /><h2>컴퓨터 등록</h2><button autoFocus className="deskIcon" aria-label="닫기" onClick={() => setRegistration(false)}><Icon name="close" /></button></div>
+    {(registration || advanced) && <dialog ref={dialog} className="deskModal" aria-label={advanced ? "직접 연결" : "컴퓨터 등록"}
+      onCancel={closeDialog} onClose={closeDialog}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeDialog();
+      }}>
+        <div className="deskCardHeading"><h2>{advanced ? "직접 연결" : "컴퓨터 등록"}</h2><button autoFocus className="deskIcon" aria-label="닫기" onClick={closeDialog}><Icon name="close" /></button></div>
+        {advanced ? addressForm : <>
         <ol><li>연결할 Windows 컴퓨터에 Desklink 호스트를 설치합니다.</li><li>호스트에서 Google 계정을 추가합니다.</li><li>브라우저에서 같은 Google 계정을 선택하고 이 PC 등록을 누릅니다.</li></ol>
-        <a className="deskButton primary" href={windowsDownload} download><Icon name="download" size={18} />Windows 호스트 다운로드</a>
-      </section>
-    </div>}
+        <a className="deskButton primary" href={windowsDownload} download><Icon name="download" size={18} />Windows 호스트 다운로드</a></>}
+      {error && <p role="alert">{error}</p>}
+    </dialog>}
   </div>;
 }

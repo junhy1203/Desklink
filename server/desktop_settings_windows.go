@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,13 +15,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const hostVersion = "1.0"
+//go:embed VERSION
+var releaseVersion string
+
+var hostVersion = strings.TrimSpace(releaseVersion)
+
 const startupKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 type hostPreferences struct {
 	Paused  bool          `json:"paused"`
 	Quality string        `json:"quality"`
 	Access  sessionAccess `json:"access"`
+	Relay   bool          `json:"relay,omitempty"`
 }
 
 type sessionAccess struct {
@@ -76,6 +82,7 @@ func (p *profile) setRunning(running, restart bool) {
 			p.a.stop()
 		}
 		p.a.Unlock()
+		p.relay.stop()
 		for id, cancel := range p.workers {
 			cancel()
 			delete(p.workers, id)
@@ -90,6 +97,9 @@ func (p *profile) setRunning(running, restart bool) {
 			if _, exists := p.workers[v.Secret]; !exists {
 				p.start(v)
 			}
+		}
+		if p.preferences.Relay {
+			p.relay.start(p.ctx)
 		}
 	}
 }

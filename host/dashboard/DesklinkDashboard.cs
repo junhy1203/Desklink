@@ -60,14 +60,15 @@ namespace Desklink
     internal sealed class DashboardWindow : Form
     {
         private const int ImmersiveDarkMode = 20;
-        private readonly Color dark = Color.FromArgb(11, 15, 23);
+        private readonly Color dark = Color.FromArgb(27, 28, 32);
+        private static readonly Size DefaultWindow = new Size(860, 540);
         private readonly Uri origin;
         private readonly DashboardCommand launch;
         private readonly JavaScriptSerializer json;
         private readonly WebView2 view;
         private readonly Label status;
         private readonly Icon appIcon;
-        private string theme = "dark";
+        private string theme = "system";
         private bool settingsPending;
         private bool activePage;
         private bool parentClosed;
@@ -91,7 +92,7 @@ namespace Desklink
             BackColor = dark;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
-            Size = new Size(1180, 800);
+            Size = DefaultWindow;
             MinimumSize = new Size(440, 420);
             appIcon = CreateIcon();
             Icon = appIcon;
@@ -115,8 +116,8 @@ namespace Desklink
             base.OnLoad(args);
             var scale = Math.Max(96, (int)GetDpiForWindow(Handle)) / 96.0;
             var workArea = Screen.FromHandle(Handle).WorkingArea;
-            Size = new Size(Math.Min((int)(1180 * scale), workArea.Width * 9 / 10),
-                Math.Min((int)(800 * scale), workArea.Height * 9 / 10));
+            Size = new Size(Math.Min((int)(DefaultWindow.Width * scale), workArea.Width * 9 / 10),
+                Math.Min((int)(DefaultWindow.Height * scale), workArea.Height * 9 / 10));
             CenterToScreen();
         }
 
@@ -308,8 +309,8 @@ namespace Desklink
                     "AppsUseLightTheme", 1) ?? 1, CultureInfo.InvariantCulture) == 1);
             int enabled = light ? 0 : 1;
             DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref enabled, sizeof(int));
-            BackColor = light ? Color.FromArgb(245, 247, 251) : dark;
-            status.ForeColor = light ? Color.FromArgb(24, 38, 58) : Color.FromArgb(241, 245, 249);
+            BackColor = light ? Color.FromArgb(245, 245, 247) : dark;
+            status.ForeColor = light ? Color.FromArgb(27, 29, 37) : Color.FromArgb(245, 245, 247);
             view.DefaultBackgroundColor = BackColor;
         }
 

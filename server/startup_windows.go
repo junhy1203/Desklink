@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -26,6 +28,12 @@ func startupMode() string {
 }
 
 func startupEnabled() bool {
+	if task := administratorStartupTask(); task != "" {
+		administratorStartupOnce.Do(func() {
+			administratorStartupOn.Store(runTaskScheduler("/Query", "/TN", task) == nil)
+		})
+		return administratorStartupOn.Load()
+	}
 	switch startupMode() {
 	case "task":
 		return true
@@ -65,13 +73,18 @@ func runTaskScheduler(args ...string) error {
 }
 
 func taskXML(sid, exe string) string {
-	var executable, directory strings.Builder
+	return startupTaskXML(sid, exe, "LeastPrivilege", "-tray-start")
+}
+
+func startupTaskXML(sid, exe, runLevel, args string) string {
+	var executable, directory, arguments strings.Builder
 	_ = xml.EscapeText(&executable, []byte(exe))
 	_ = xml.EscapeText(&directory, []byte(filepath.Dir(exe)))
+	_ = xml.EscapeText(&arguments, []byte(args))
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers><LogonTrigger><UserId>%[1]s</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="User"><UserId>%[1]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Principals><Principal id="User"><UserId>%[1]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>%[4]s</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -80,17 +93,21 @@ func taskXML(sid, exe string) string {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
   </Settings>
-  <Actions Context="User"><Exec><Command>%[2]s</Command><Arguments>-tray-start</Arguments><WorkingDirectory>%[3]s</WorkingDirectory></Exec></Actions>
-</Task>`, sid, executable.String(), directory.String())
+  <Actions Context="User"><Exec><Command>%[2]s</Command><Arguments>%[5]s</Arguments><WorkingDirectory>%[3]s</WorkingDirectory></Exec></Actions>
+</Task>`, sid, executable.String(), directory.String(), runLevel, arguments.String())
 }
 
 func registerStartupTask(name, sid, exe string) error {
-	file, err := os.CreateTemp("", "desklink-startup-*.xml")
+	return registerStartupXML(name, taskXML(sid, exe), "")
+}
+
+func registerStartupXML(name, body, directory string) error {
+	file, err := os.CreateTemp(directory, "desklink-startup-*.xml")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, err = file.WriteString(taskXML(sid, exe))
+	_, err = file.WriteString(body)
 	closeErr := file.Close()
 	if err != nil {
 		return err
@@ -101,7 +118,47 @@ func registerStartupTask(name, sid, exe string) error {
 	return runTaskScheduler("/Create", "/TN", name, "/XML", file.Name(), "/F")
 }
 
+var administratorStartupOnce sync.Once
+var administratorStartupOn atomic.Bool
+
+func administratorStartupTask() string {
+	exe, err := os.Executable()
+	if err != nil || !protectedHostDirectory(filepath.Dir(exe)) {
+		return ""
+	}
+	_, sid, err := startupTask()
+	if err != nil {
+		return ""
+	}
+	return "Desklink Administrator " + sid
+}
+
+func setAdministratorStartup(task string, enabled bool) error {
+	_ = startupEnabled()
+	if enabled {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		_, sid, err := startupTask()
+		if err != nil {
+			return err
+		}
+		args := `-tray-start -ffmpeg "` + filepath.Join(filepath.Dir(exe), "ffmpeg.exe") + `"`
+		if err := registerStartupXML(task, startupTaskXML(sid, exe, "HighestAvailable", args), filepath.Dir(exe)); err != nil {
+			return err
+		}
+	} else if err := runTaskScheduler("/Delete", "/TN", task, "/F"); err != nil && runTaskScheduler("/Query", "/TN", task) == nil {
+		return err
+	}
+	administratorStartupOn.Store(enabled)
+	return nil
+}
+
 func setStartup(enabled bool) error {
+	if task := administratorStartupTask(); task != "" {
+		return setAdministratorStartup(task, enabled)
+	}
 	task, sid, err := startupTask()
 	if err != nil {
 		return err

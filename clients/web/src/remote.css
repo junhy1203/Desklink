@@ -3,6 +3,7 @@
   border-radius: 0;
   background: #05070c;
   overflow: hidden;
+  overflow: clip;
 }
 .stage > video, .stage:fullscreen > video {
   height: 100%;
@@ -23,8 +24,25 @@
   border-radius: 8px;
   pointer-events: none;
 }
+.stage .desktopWait {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: #10151c;
+  color: #eef2fa;
+  text-align: center;
+  word-break: keep-all;
+}
 .stage.directTouch > video {
   cursor: none;
+}
+.stage.mouseCaptured,
+.stage.mouseCaptured * {
+  cursor: none !important;
 }
 .stage.rotated > video, .stage.rotated:fullscreen > video {
   width: 100dvh;
@@ -68,6 +86,7 @@
 }
 .menuBall:active::before { scale: .92; }
 .menuBall[aria-expanded="true"]::before, .menuBall:hover::before { border-color: #75adff; background: #1d3962f0; }
+.menuBall[data-locked-hover]::before { border-color: #a8d0ff; background: #3164a0; }
 .stage[data-dock="left"] .menuBall { right: auto; left: var(--dock-left); }
 .stage .menuBall[data-dragging="true"] {
   cursor: grabbing;
@@ -118,6 +137,24 @@
 .stage .toolBody { min-height: 0; padding: 9px 12px 10px; }
 .toolBody > section > .shortcutRow { margin-block: 6px; }
 .sessionDrawer .diagnostics p { color: var(--muted); }
+.bitrateTarget {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 8px;
+}
+.bitrateTarget label { display: flex; align-items: center; gap: 8px; }
+.bitrateTarget input {
+  width: 72px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+.bitrateTarget small { flex-basis: 100%; color: var(--muted); }
 .drawerViewModes { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .drawerViewModes label { display: grid; gap: 4px; margin-top: 8px; }
 .drawerFooter { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
