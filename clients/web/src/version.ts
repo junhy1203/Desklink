@@ -9,4 +9,4 @@ export const nativeVersion = /(?:^|\s)DesklinkNativeVersion\/(\d+\.\d+\.\d+)(?=\
 
 export const clientVersionLabel = nativePlatform
   ? `${nativePlatform} ${nativeVersion ? "앱 " + nativeVersion : "앱 버전 확인 불가"} · 웹 ${clientVersion}`
-  : `웹 클라이언트 ${clientVersion}`;
+  : `웹 ${clientVersion}`;

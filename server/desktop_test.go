@@ -102,7 +102,7 @@ func TestInputDesktopResumesOnFreshCapture(t *testing.T) {
 	}
 	displays.activate(1, output, 0, uacSize{})
 	if input.suspended || input.activeDisplay != output.handle || displays.desktopInputState() != desktopInputReady ||
-		strings.Join(states, ",") != "input-desktop-blocked,input-desktop-ready" {
+		strings.Join(states, ",") != "input-desktop-blocked,input-desktop-frame:normal:0,input-desktop-ready" {
 		t.Fatal("input should resume on the same display after the new capture publishes")
 	}
 }

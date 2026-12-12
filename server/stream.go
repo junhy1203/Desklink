@@ -167,7 +167,6 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	if err != nil {
 		return err
 	}
-	q = limitQuality(ctx, q)
 	codec := webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}
 	if preferred := preferredVideoCodec(req.SDP, hostSupportsAV1, func() bool {
 		return *captureMode != "native" && hostSupportsHEVC()
@@ -183,9 +182,9 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	setPlayoutLimit(&playoutMax, req.Quality.PlayoutDelayMs)
 	var settings webrtc.SettingEngine
 	networks := hostICENetworks()
-	if trace != nil {
+	if trace != nil || videoSendReserve(q.Mbps) > 64*1024 {
 		if network, err := stdnet.NewNet(); err == nil {
-			settings.SetNet(&videoDiagnosticNet{Net: network, trace: trace})
+			settings.SetNet(&videoDiagnosticNet{Net: network, trace: trace, videoMbps: q.Mbps})
 		}
 	}
 	settings.SetDTLSCipherSuites(dtls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, dtls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384)
@@ -264,6 +263,7 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	var controlMu sync.Mutex
 	var feedback *webrtc.DataChannel
 	var touchState string
+	var desktopFrame string
 	var routeMessage string
 	var previousRelayPort uint16
 	var reportRoute func(*webrtc.ICECandidatePair)
@@ -440,6 +440,12 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 	sendInputStatus := func(state string) {
 		controlMu.Lock()
 		defer controlMu.Unlock()
+		if strings.HasPrefix(state, "input-desktop-frame:") {
+			desktopFrame = state
+			return
+		} else if state == "input-desktop-pending" || state == "input-desktop-blocked" {
+			desktopFrame = ""
+		}
 		switch state {
 		case "touch-ready", "touch-injected", "touch-error":
 			touchState = state
@@ -447,6 +453,9 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			touchIndependent = true
 		}
 		if feedback != nil {
+			if state == "input-desktop-ready" && desktopFrame != "" {
+				_ = feedback.SendText(desktopFrame)
+			}
 			_ = feedback.SendText(state)
 		}
 	}
@@ -529,6 +538,9 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 			return
 		}
 		if label == "control" {
+			// The reliable lane owns key/button releases and the session.
+			// A replacement motion lane shares the existing sequence fences.
+			dc.OnClose(cancel)
 			dc.OnOpen(func() {
 				controlMu.Lock()
 				defer controlMu.Unlock()
@@ -548,13 +560,22 @@ func stream(ctx context.Context, cancel context.CancelFunc, req offer, cloud *cl
 				}
 				if state := displays.desktopInputState(); state != desktopInputReady {
 					_ = dc.SendText(state.status())
+				} else if desktopFrame != "" {
+					_ = dc.SendText(desktopFrame)
+					_ = dc.SendText(desktopInputReady.status())
 				}
 			})
 		}
-		dc.OnClose(cancel)
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
-			if label == "control" && m.IsString && string(m.Data) == "end-session" {
-				cancel()
+			if label == "control" && m.IsString {
+				switch string(m.Data) {
+				case "end-session":
+					cancel()
+				case "pointer-relative", "pointer-absolute":
+					if !req.ViewOnly && !req.SharedInput {
+						displays.setRelativePointer(string(m.Data) == "pointer-relative")
+					}
+				}
 				return
 			}
 			if !req.ViewOnly && !m.IsString {

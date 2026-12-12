@@ -43,7 +43,7 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
   const [registration, setRegistration] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [advanced, setAdvanced] = useState(false);
-  useEffect(() => { if (registration || advanced) dialog.current?.showModal(); }, [registration, advanced]);
+  useEffect(() => { if (registration || advanced) dialog.current?.showModal(); }, [registration, advanced, hidden]);
   const closeDialog = () => { setRegistration(false); setAdvanced(false); };
   const [address, setAddress] = useState("");
   const [linked, setLinked] = useState(false);
@@ -62,6 +62,7 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
   const [profileOpen, setProfileOpen] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (hidden) return;
     const closeOtherMenus = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
@@ -81,7 +82,7 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
       document.removeEventListener("pointerdown", closeOtherMenus);
       document.removeEventListener("keydown", closeWithEscape);
     };
-  }, []);
+  }, [hidden]);
   useEffect(() => {
     if (!nativeApp) return;
     const showError = (event: Event) => {
@@ -142,7 +143,7 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
     }
   }, [api]);
   useEffect(() => {
-    if (!accountApp) return;
+    if (!accountApp || hidden) return;
     active.current = true;
     const run = () => {
       if (!document.hidden && !writing.current) void refresh();
@@ -152,10 +153,11 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
     document.addEventListener("visibilitychange", run);
     return () => {
       active.current = false;
+      ++generation.current;
       window.clearInterval(id);
       document.removeEventListener("visibilitychange", run);
     };
-  }, [accountApp, refresh]);
+  }, [accountApp, hidden, refresh]);
 
   async function act(fn: () => Promise<void>) {
     if (writing.current) return;
@@ -188,6 +190,8 @@ export function Dashboard({ connect, direct, hidden, previewAccount }: {
     });
   }
 
+  // Keep account state for the return trip, but release offscreen glass layers.
+  if (hidden) return null;
   const openRegister = () => { setRegistration(true); setNotice(""); };
   const link = initialLink.current;
   const pendingLink = accountApp && link.has("link") && !linked;

@@ -23,7 +23,6 @@ type rtxSendOrder struct {
 	ctx           context.Context
 	trace         *videoDiagnostics
 	videoSSRC     atomic.Uint32
-	av1SSRC       atomic.Uint32
 	bulkLossUntil atomic.Int64
 }
 
@@ -81,7 +80,7 @@ func (s *rtxSendOrder) BindRTCPReader(next interceptor.RTCPReader) interceptor.R
 				}
 			}
 		}
-		if ssrc == s.av1SSRC.Load() && requests >= repairCopyCredits {
+		if requests >= repairCopyCredits {
 			// This reader runs inside the NACK responder's reader, before it
 			// dispatches repair writes. Save its budget for requested packets.
 			s.bulkLossUntil.Store(time.Now().Add(bulkRepairWindow).UnixNano())
@@ -130,9 +129,6 @@ func (s *rtxSendOrder) BindLocalStream(info *interceptor.StreamInfo, next interc
 	ssrc := info.SSRCRetransmission
 	seq := rtp.NewRandomSequencer()
 	protectRepairs := strings.EqualFold(info.MimeType, "video/AV1")
-	if protectRepairs {
-		s.av1SSRC.Store(info.SSRC)
-	}
 	var primaryCount atomic.Uint32
 	var credit atomic.Uint32
 	var latestTimestamp atomic.Uint32
@@ -294,10 +290,10 @@ func (s *rtxSendOrder) BindLocalStream(info *interceptor.StreamInfo, next interc
 		refill()
 		cost := uint64(len(payload) + 12)
 		wire := uint64(len(payload) + videoPacketOverhead)
-		canQueue := protectRepairs && s.ctx != nil && s.ctx.Err() == nil && wire <= repairBatchBytes
+		canQueue := s.ctx != nil && s.ctx.Err() == nil && wire <= repairBatchBytes
 		batch := canQueue && now.UnixNano() < s.bulkLossUntil.Load()
 		if cost > budget || len(pending) != 0 || (batch && !batchAvailable(wire)) {
-			// Preserve requested AV1 fragments through a short token shortage.
+			// Preserve requested fragments through a short token shortage.
 			// The queue spends only the existing budget earned by primary RTP.
 			if canQueue {
 				if len(pending) >= deferredRepairLimit {

@@ -5,6 +5,7 @@ import { GlassTabs, type GlassTabOption } from "./components/liquid-glass/glass-
 import appIcon from "./app-icon.png";
 
 const paths = {
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M11 11h1v6m-1.5 0h3 M12 7v.5",
   expand: "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
   rotateScreen: "M3 9h9v12H3z M8 4h4a7 7 0 0 1 7 7v3m-3-3 3 3 3-3",
   restoreScreen: "M3 11h12v9H3z M20 15v-4a7 7 0 0 0-7-7h-3m3-3-3 3 3 3",

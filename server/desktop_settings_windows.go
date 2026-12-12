@@ -23,10 +23,10 @@ var hostVersion = strings.TrimSpace(releaseVersion)
 const startupKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 type hostPreferences struct {
-	Paused  bool          `json:"paused"`
-	Quality string        `json:"quality"`
-	Access  sessionAccess `json:"access"`
-	Relay   bool          `json:"relay,omitempty"`
+	Paused bool          `json:"paused"`
+	Theme  string        `json:"theme,omitempty"`
+	Access sessionAccess `json:"access"`
+	Relay  bool          `json:"relay,omitempty"`
 }
 
 type sessionAccess struct {
@@ -44,7 +44,6 @@ func requestedAccess(ctx context.Context) sessionAccess {
 }
 
 func (p *profile) readPreferences() error {
-	p.preferences.Quality = "auto"
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(p.path), "host-settings.json"))
 	if os.IsNotExist(err) {
 		return nil
@@ -118,20 +117,6 @@ func windowsVersion() string {
 func openWindowsPowerSettings() error {
 	return exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "rundll32.exe"),
 		"url.dll,FileProtocolHandler", "ms-settings:powersleep").Start()
-}
-
-type qualityLimitKey struct{}
-
-func limitQuality(ctx context.Context, q Quality) Quality {
-	switch ctx.Value(qualityLimitKey{}) {
-	case "balanced":
-		q.FPS = min(q.FPS, 60)
-		q.Mbps = min(q.Mbps, 15)
-	case "economy":
-		q.FPS = min(q.FPS, 30)
-		q.Mbps = min(q.Mbps, 5)
-	}
-	return q
 }
 
 type hostLog struct {

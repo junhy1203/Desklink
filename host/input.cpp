@@ -86,9 +86,12 @@ public:
     timer = CreateThreadpoolTimer(check, this, nullptr);
     if (timer) {
       LARGE_INTEGER delay{};
-      delay.QuadPart = -1000000;
+      // Detect a desktop switch even while the viewer is waiting for a prompt
+      // and no mouse or keyboard reports are arriving.
+      constexpr DWORD pollMs = 25;
+      delay.QuadPart = -10000LL * pollMs;
       FILETIME due{delay.LowPart, static_cast<DWORD>(delay.HighPart)};
-      SetThreadpoolTimer(timer, &due, 100, 0);
+      SetThreadpoolTimer(timer, &due, pollMs, 0);
     }
   }
 

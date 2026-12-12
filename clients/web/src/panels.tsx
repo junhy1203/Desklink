@@ -3,7 +3,7 @@ import { DockDetails, ScrubField, Segments } from "./dock-ui";
 import type { ReactNode } from "react";
 
 export const transmissionResolutions = [
-  ["auto", "수신 기기에 맞춤"], ["native", "호스트 원본"], ["1280x720", "720p"],
+  ["auto", "자동 맞춤"], ["native", "원본 크기"], ["1280x720", "720p"],
   ["1920x1080", "1080p"], ["2360x1640", "2360 × 1640"], ["2560x1440", "1440p"], ["3840x2160", "4K"],
 ] as const;
 

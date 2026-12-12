@@ -438,6 +438,25 @@ constexpr Clock::time_point captureTick(Clock::time_point scheduled, Clock::time
     return scheduled + std::max(Clock::duration::zero(), awake - scheduled) / interval * interval;
 }
 
+constexpr Clock::time_point captureWake(Clock::time_point next, Clock::time_point awake, Clock::duration interval) {
+    // Recover a late sample over the next tick without sampling twice in a burst.
+    // Only captureTick skips slots that have actually elapsed.
+    return std::max(next, awake + interval / 2);
+}
+
+constexpr bool captureCadence(int fps) {
+    constexpr Clock::time_point start{};
+    const auto period = std::chrono::nanoseconds(1000000000 / fps);
+    const auto late = start + period * 3 / 4;
+    const auto next = captureTick(start, late, period) + period;
+    const auto wake = captureWake(next, late, period);
+    return captureWake(start + period, start, period) == start + period &&
+           wake - late >= period / 2 && captureTick(next, wake, period) == start + period &&
+           captureWake(next + period, wake, period) == start + period * 2 &&
+           captureTick(next, late + period * 2, period) == start + period * 2;
+}
+static_assert(captureCadence(60) && captureCadence(75) && captureCadence(120));
+
 int run(char** args, bool av1) {
     const auto monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(std::stoull(args[1])));
     const wgc::Size expected{std::stoi(args[2]), std::stoi(args[3])};
@@ -481,9 +500,6 @@ int run(char** args, bool av1) {
         const auto awake = Clock::now();
         const auto tick = captureTick(next, awake, interval);
         next = tick + interval;
-        // Avoid sampling again immediately when a late wake is nearly on the
-        // following tick. The next frame still uses the original phase.
-        if (next - awake < interval / 2) next += interval;
         if (auto frame = capture.latest()) {
             wgc::Size size{};
             check(frame->ContentSize(&size), "capture frame size");
@@ -513,7 +529,7 @@ int run(char** args, bool av1) {
         } else if (now >= startupDeadline) {
             throw std::runtime_error("monitor capture produced no initial frame");
         }
-        frameTimer.waitUntil(next);
+        frameTimer.waitUntil(captureWake(next, awake, interval));
     }
     return 0;
 }

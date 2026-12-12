@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/pion/stun/v4"
+	"github.com/pion/transport/v5/stdnet"
+	"golang.org/x/sys/windows"
 )
 
 func TestRelayPacketPathMatchesRTPAtEachHop(t *testing.T) {
@@ -37,6 +41,11 @@ func TestRelayPacketPathMatchesRTPAtEachHop(t *testing.T) {
 		t.Fatal(err)
 	}
 	observeRelayRTP(relayData(indication.Raw), packetRelayRead)
+	socket := &videoDiagnosticUDP{trace: &videoDiagnostics{packetPath: path}, relay: true}
+	if !bytes.Equal(socket.videoHeader(channel), channel[4:]) ||
+		!bytes.Equal(socket.videoHeader(indication.Raw), rtp) || socket.videoHeader(channel[:7]) != nil {
+		t.Fatal("TURN timing did not identify the encapsulated video header")
+	}
 	observeRelayRTP(rtp, packetRelayFailed)
 
 	binary.BigEndian.PutUint16(rtp[2:], 4)
@@ -56,6 +65,36 @@ func TestRelayPacketPathMatchesRTPAtEachHop(t *testing.T) {
 		if got.NACKs != 1 || got.Sequence != uint16(index+1) ||
 			got.RTPTimestamp == nil || *got.RTPTimestamp != timestamp {
 			t.Errorf("%s: %+v", stage, got)
+		}
+	}
+}
+
+func TestVideoUDPSendReserve(t *testing.T) {
+	if videoSendReserve(60) >= 64*1024 || videoSendReserve(500) != 128*1024 {
+		t.Fatal("unexpected UDP send reserve bounds")
+	}
+	network, err := stdnet.NewNet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &videoDiagnosticNet{Net: network, videoMbps: 200}
+	direct, err := n.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	relay, err := n.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	for i, socket := range []*videoDiagnosticUDP{direct.(*videoDiagnosticUDP), relay.(*videoDiagnosticUDP)} {
+		size, err := udpBufferSize(socket.UDPConn, windows.SO_SNDBUF)
+		if err != nil || size < videoSendReserve(n.videoMbps) || socket.relay != (i == 1) {
+			t.Fatalf("socket %d: size=%d, relay=%v, error=%v", i, size, socket.relay, err)
+		}
+		if socket.videoHeader(make([]byte, 12)) != nil {
+			t.Fatal("tracing disabled should not parse media")
 		}
 	}
 }

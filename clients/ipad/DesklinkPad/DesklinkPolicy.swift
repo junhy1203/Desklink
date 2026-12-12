@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -23,8 +24,10 @@ struct DesklinkOrigin: Equatable {
 enum DesklinkPolicy {
     static let home = URL(string: "https://desk.junhyuk.site/")!
     static let portal = URL(string: "https://desk.junhyuk.site/api/desk-auth/start")!
+    static let ipadHandoff = URL(string: "https://desk.junhyuk.site/api/desk-auth/ipad-handoff")!
     static let legacyPortal = URL(string: "https://word.junhyuk.site/desklink-auth/")!
     static let callbackScheme = "desklink-ipad-auth"
+    static let failedLoginCallback = URL(string: "desklink-ipad-auth://callback/failed")!
     static let homeOrigin = DesklinkOrigin(URLComponents(url: home, resolvingAgainstBaseURL: false)!)!
     static let portalOrigin = DesklinkOrigin(URLComponents(url: portal, resolvingAgainstBaseURL: false)!)!
     static let legacyPortalOrigin = DesklinkOrigin(URLComponents(url: legacyPortal, resolvingAgainstBaseURL: false)!)!
@@ -63,16 +66,24 @@ enum DesklinkPolicy {
             SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
         }
         guard status == errSecSuccess else { return nil }
-        return Data(bytes).base64EncodedString()
+        return base64URL(Data(bytes))
+    }
+
+    static func handoffChallenge(_ proof: String) -> String {
+        base64URL(Data(SHA256.hash(data: Data(proof.utf8))))
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
 
-    static func loginURL(from url: URL, state: String) -> URL? {
+    static func loginURL(from url: URL, state: String, serverHandoff: Bool = false) -> URL? {
         let direct = portalOrigin.owns(url)
         let challenge = direct ? "desk_challenge" : "challenge"
         let switchKey = direct ? "desk_switch" : "switch"
-        guard isLoginPortal(url), token(state),
+        guard isLoginPortal(url), token(state), !serverHandoff || direct,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.fragment == nil, let items = components.queryItems,
               let values = query(items, allowed: direct ? [challenge, switchKey, "signup", "mode"] : [challenge, switchKey]),
@@ -80,6 +91,7 @@ enum DesklinkPolicy {
               !direct || (values["signup"] == "1" && values["mode"] == "desk-bridge")
         else { return nil }
         components.queryItems = items + [URLQueryItem(name: direct ? "desk_ipad" : "ipad", value: state)]
+        if serverHandoff { components.queryItems?.append(URLQueryItem(name: "desk_ipad_handoff", value: "1")) }
         return components.url
     }
 

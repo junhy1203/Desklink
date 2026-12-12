@@ -155,6 +155,7 @@ func clipboardError(err error) error {
 
 func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sessionDisplays, access sessionAccess, viewOnly bool) <-chan struct{} {
 	ctx, stop := context.WithCancel(parent)
+	settings, _ := ctx.Value(viewerSettingsKey{}).(*viewerSettings)
 	closed := make(chan struct{})
 	dc.OnClose(stop)
 	requests := make(chan toolRequest, 8)
@@ -236,9 +237,15 @@ func toolsChannel(parent context.Context, dc *webrtc.DataChannel, displays *sess
 				case "permissions":
 					encoded, _ := json.Marshal(struct {
 						sessionAccess
-						HostVersion string `json:"hostVersion"`
-					}{access, hostVersion})
+						HostVersion  string `json:"hostVersion"`
+						HostSettings bool   `json:"hostSettings,omitempty"`
+					}{access, hostVersion, settings != nil && access.HostChanges && !viewOnly})
 					result = string(encoded)
+				case "host-settings":
+					result, err = settings.handle(ctx, req)
+					if err != nil {
+						result = err.Error()
+					}
 				case "outputs", "select-output", "virtual-count", "fit-output", "add-output":
 					result, err = displays.tool(ctx, req)
 					if err != nil {
@@ -277,7 +284,7 @@ func toolAllowed(access sessionAccess, action string) bool {
 	switch action {
 	case "clipboard-version", "copy", "paste":
 		return access.Clipboard
-	case "privacy", "virtual-count", "fit-output", "add-output":
+	case "privacy", "virtual-count", "fit-output", "add-output", "host-settings":
 		return access.HostChanges
 	default:
 		return true

@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUACRoutesOnlyAfterCaptureAndResumesFreshDesktop(t *testing.T) {
@@ -28,16 +32,25 @@ func TestUACRoutesOnlyAfterCaptureAndResumesFreshDesktop(t *testing.T) {
 	if displays.uacTarget() != target {
 		t.Fatal("a monitor request changed the active UAC capture target")
 	}
-	displays.activateUAC(target.generation, route)
+	displays.activateUAC(target.generation, route, 1234)
 	if displays.uac.Load() != route || displays.desktopInputState() != desktopInputReady || !input.suspended {
 		t.Fatal("only UAC input should be enabled after its first frame")
+	}
+	displays.setRelativePointer(true)
+	if route.frameRequest()[0] != uacFramePointer {
+		t.Fatal("a live game mode change did not enable the prompt pointer")
+	}
+	route.held = true
+	displays.setRelativePointer(false)
+	if route.held || route.frameRequest()[0] != uacFrame {
+		t.Fatal("mode change retained the old pointer or press")
 	}
 	displays.finishUAC(target.generation, route, true)
 	if displays.uac.Load() != nil || displays.desktopInputState() != desktopInputPending {
 		t.Fatal("closing a prompt must hold input without showing the local notice")
 	}
 	displays.setInputDesktopBlocked(false)
-	displays.activateUAC(target.generation, route)
+	displays.activateUAC(target.generation, route, 3456)
 	if displays.uac.Load() != nil || displays.desktopInputState() != desktopInputPending || !input.suspended {
 		t.Fatal("a late UAC frame restored input after leaving the secure desktop")
 	}
@@ -45,7 +58,7 @@ func TestUACRoutesOnlyAfterCaptureAndResumesFreshDesktop(t *testing.T) {
 	if displays.desktopInputState() != desktopInputReady || input.suspended {
 		t.Fatal("normal input did not resume on the fresh desktop capture")
 	}
-	if actual := strings.Join(states, ","); actual != "input-desktop-pending,input-desktop-ready,input-desktop-pending,input-desktop-ready" {
+	if actual := strings.Join(states, ","); actual != "input-desktop-pending,input-desktop-frame:uac:1234,input-desktop-ready,input-desktop-pending,input-desktop-frame:normal:0,input-desktop-ready" {
 		t.Fatalf("unexpected desktop status sequence: %s", actual)
 	}
 }
@@ -58,7 +71,7 @@ func TestUACFailedCaptureStaysBlockedForTheDesktopSwitch(t *testing.T) {
 	target := displays.uacTarget()
 	route := &uacInputRoute{}
 	displays.finishUAC(target.generation, route, true)
-	displays.activateUAC(target.generation, route)
+	displays.activateUAC(target.generation, route, 100)
 	if displays.uacTarget().exe != "" || displays.desktopInputState() != desktopInputBlocked || displays.uac.Load() != nil {
 		t.Fatal("failed capture must leave the secure desktop blocked")
 	}
@@ -116,6 +129,53 @@ func TestUACManualClickInput(t *testing.T) {
 	send(7, 1, 13, 0, 0)
 	send(7, 0, 14, 0, 0)
 	checkClick(binary.LittleEndian.Uint16(request[1:]), binary.LittleEndian.Uint16(request[3:]))
+	send(8, 0, 15, 1000, 1000)
+	send(8, 1, 16, 20000, 20000)
+	send(8, 2, 17, 1000, 1000)
+	send(8, 0, 18, 1000, 1000)
+	send(8, 4, 19, 4000, 5000)
+	send(8, 6, 20, 4000, 5000)
+	send(8, 2, 21, 1000, 1000)
+	if len(route.clicks) != 0 {
+		t.Fatal("drags or overlapping contacts must not confirm a prompt")
+	}
+}
+
+func TestUACClickWhileEncoderBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	host, worker := net.Pipe()
+	defer host.Close()
+	defer worker.Close()
+	_ = worker.SetDeadline(time.Now().Add(time.Second))
+	reader, encoder := io.Pipe()
+	defer reader.Close()
+	defer encoder.Close()
+	route := &uacInputRoute{size: uacSize{2, 2}, clicks: make(chan [5]byte, 1),
+		relative: true, cursor: [2]uint16{32768, 32768}}
+	done := make(chan error, 1)
+	go func() { done <- writeUACFrames(ctx, host, route, encoder) }()
+	var request [5]byte
+	if _, err := io.ReadFull(worker, request[:]); err != nil || request[0] != uacFramePointer {
+		t.Fatalf("missing game cursor on first frame: %v, %v", request, err)
+	}
+	if _, err := worker.Write(make([]byte, 1+16)); err != nil {
+		t.Fatal(err)
+	}
+	// Consume only the first byte so the encoder write is definitely blocked.
+	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	down, up := [16]byte{1, 7, 1, 0, 1}, [16]byte{1, 7, 0, 0, 2}
+	route.accept(down[:])
+	route.accept(up[:])
+	if _, err := io.ReadFull(worker, request[:]); err != nil || request != [5]byte{uacClick, 0, 128, 0, 128} {
+		t.Fatalf("blocked encoder delayed the manual click: %v, %v", request, err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
 }
 
 func TestUACPlacementKeepsMonitorScale(t *testing.T) {

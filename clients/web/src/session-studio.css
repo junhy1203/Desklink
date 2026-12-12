@@ -102,6 +102,8 @@
 .dockPowerSlide [data-glass-slide="bed"] {background:color-mix(in srgb,var(--dock-accent) 21%,transparent)}
 .dockPowerSlide [data-glass-slide="status"] {color:inherit}
 @media(prefers-reduced-motion:no-preference) {
+ .dockCustom>div>div {opacity:0;transform:translateY(-6px);transition:opacity 150ms ease-out,transform 220ms ease-in-out}
+ .dockCustom[data-open="true"]>div>div {opacity:1;transform:none;transition:opacity 220ms ease-out 50ms,transform 330ms ease-in-out}
  .dockPowerSlide[data-state="pending"] [data-glass-spin] {
   transform-box:view-box;transform-origin:center;animation:dock-power-spin 800ms linear infinite;
  }

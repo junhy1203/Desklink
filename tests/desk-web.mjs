@@ -330,11 +330,13 @@ try {
               if(channel.label==="control"){
                 window.control=channel;channel.binaryType="arraybuffer";
                 channel.onmessage=e=>{
+                  if (e.data === "pointer-relative" || e.data === "pointer-absolute") window.pointerMode=e.data;
                   if (!(e.data instanceof ArrayBuffer)) return;
                   const v=new DataView(e.data);
                   window.ops.push([v.getUint8(1),v.getInt32(8,true),v.getUint8(2),v.getInt32(12,true)]);
                 };
               } else if(channel.label==="motion"){
+                window.motionChannel=channel;
                 window.pointerMoves=[];channel.binaryType="arraybuffer";
                 channel.onmessage=e=>{const v=new DataView(e.data);window.pointerMoves.push([v.getInt32(8,true),v.getInt32(12,true)]);};
               } else if(channel.label==="quality"){
@@ -435,6 +437,9 @@ try {
     if (!localStorage.getItem("desklink.input"))
       localStorage.setItem("desklink.input", JSON.stringify({mode}));
   }, "direct");
+  if (accountOnly && !watchOnly) await page.addInitScript(() => {
+    localStorage.setItem("desklink.input", JSON.stringify({mode:"direct",layout:"local"}));
+  });
   if (sessionUI) await page.addInitScript(() => {
     if (sessionStorage.getItem("desklink.test.sessionQuality")) return;
     sessionStorage.setItem("desklink.test.sessionQuality", "1");
@@ -528,7 +533,7 @@ try {
     const boot = page.getByRole("dialog",{name:"PC 다시 시작",exact:true});
     async function power(label, code) {
       await menu.click();
-      await page.getByRole("button",{name:`호스트 ${label}`,exact:true}).click();
+      await page.getByRole("button",{name:`PC ${label}`,exact:true}).click();
       const started = performance.now();
       await page.getByRole("slider",{name:`밀어서 ${label}`,exact:true}).press("End");
       await host.waitForFunction(command => window.ops.some(([op, value]) => op === 11 && value === command),code);
@@ -569,6 +574,27 @@ try {
     assert.ok(trickled>0);
     assert.equal(takeoverRequests,1);
     assert.equal(await page.getByLabel("뷰어 연결 키",{exact:true}).count(),0);
+    if (!watchOnly) {
+      await host.waitForFunction(() => window.motionChannel?.readyState === "open");
+      await host.evaluate(() => {
+        window.firstMotion = window.motionChannel;
+        window.firstMotion.close();
+      });
+      await host.waitForFunction(() => window.motionChannel !== window.firstMotion && window.motionChannel.readyState === "open");
+      assert.deepEqual(await host.evaluate(() => [window.motionChannel.ordered, window.motionChannel.maxRetransmits,
+        window.control.readyState, window.hostPeer.connectionState]), [false, 0, "open", "connected"]);
+      await page.locator("video").focus();
+      await page.keyboard.down("Control");
+      await page.keyboard.down("a");
+      await page.keyboard.up("Control");
+      await page.keyboard.down("a"); // repeat after releasing Ctrl
+      await page.keyboard.up("a");
+      await page.keyboard.press("b");
+      await host.waitForFunction(() => window.ops.some(([op, code]) => op === 9 && code === 98));
+      assert.deepEqual(await host.evaluate(() => window.ops.filter(([op]) => op === 3 || op === 9)
+        .map(([op, code, down]) => [op, code, down])),
+        [[3,29,1],[3,30,1],[3,29,0],[3,30,0],[9,98,0]]);
+    }
     await page.getByRole("button", {name:"세션 설정", exact:true}).click();
     await page.getByRole("button", {name:"연결 종료", exact:true}).click();
     await page.locator('.connectionExit[data-kind="disconnect"]').getByText("연결이 종료되었습니다").waitFor();
@@ -597,7 +623,7 @@ try {
     await page.setViewportSize({width:392,height:740});
     await page.getByRole("button", {name:"세션 설정",exact:true}).click();
     const drawer = page.locator("#session-tools");
-    await drawer.getByRole("radio",{name:"이 기기",exact:true}).click();
+    await drawer.getByRole("radio",{name:"화면 맞춤",exact:true}).click();
     const expectedSize = await video.evaluate(v => ({width:v.clientWidth*devicePixelRatio,height:v.clientHeight*devicePixelRatio}));
     await drawer.getByRole("button",{name:"가상 모니터 추가",exact:true}).click();
     await drawer.getByRole("button",{name:"모니터 2",exact:true,pressed:true}).waitFor();
@@ -870,25 +896,39 @@ try {
     await page.keyboard.down("w");
     await host.waitForFunction(() => window.ops.some(([op, key, flags]) => op === 3 && key === 17 && flags === 1));
     const beforeOpen = await host.evaluate(() => window.ops.length);
+    // Observe the first layout in the page. A round trip through Playwright
+    // after the click can outlast the entire 290 ms animation on a busy GPU.
+    await page.evaluate(() => {
+      window.drawerOpening = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          const panel = document.getElementById("session-tools");
+          if (!panel) return;
+          observer.disconnect();
+          resolve(inspect(panel));
+        });
+        observer.observe(document.body, {childList: true, subtree: true});
+      });
+      function inspect(panel) {
+        const animations = panel.getAnimations();
+        if (animations.length !== 1) return {animations: animations.length};
+        const animation = animations[0];
+        const duration = animation.effect.getComputedTiming().duration;
+        animation.currentTime = duration;
+        const collapsed = panel.getBoundingClientRect();
+        const anchor = panel.closest(".stage").querySelector(".menuBall .sessionLens").getBoundingClientRect();
+        const anchorOffset = Math.hypot(collapsed.left + collapsed.width / 2 - anchor.left - anchor.width / 2,
+          collapsed.top + collapsed.height / 2 - anchor.top - anchor.height / 2);
+        animation.currentTime = duration / 2;
+        const nav = panel.querySelector(".dockNav");
+        const {width, height} = nav.getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        return {animations: 1, duration, anchorOffset, scalesContent: width < nav.offsetWidth && height < nav.offsetHeight,
+          clipPath: style.clipPath, backdrop: style.backdropFilter};
+      }
+    });
     await menu.click();
     await drawer.waitFor();
-    const opening = await drawer.evaluate(panel => {
-      const animations = panel.getAnimations();
-      if (animations.length !== 1) return {animations: animations.length};
-      const animation = animations[0];
-      const duration = animation.effect.getComputedTiming().duration;
-      animation.currentTime = duration;
-      const collapsed = panel.getBoundingClientRect();
-      const anchor = panel.closest(".stage").querySelector(".menuBall .sessionLens").getBoundingClientRect();
-      const anchorOffset = Math.hypot(collapsed.left + collapsed.width / 2 - anchor.left - anchor.width / 2,
-        collapsed.top + collapsed.height / 2 - anchor.top - anchor.height / 2);
-      animation.currentTime = duration / 2;
-      const nav = panel.querySelector(".dockNav");
-      const {width, height} = nav.getBoundingClientRect();
-      const style = getComputedStyle(panel);
-      return {animations: 1, duration, anchorOffset, scalesContent: width < nav.offsetWidth && height < nav.offsetHeight,
-        clipPath: style.clipPath, backdrop: style.backdropFilter};
-    });
+    const opening = await page.evaluate(() => window.drawerOpening);
     assert.equal(opening.animations, 1);
     assert.ok(opening.duration <= 320 && opening.anchorOffset < 1 && opening.scalesContent, JSON.stringify(opening));
     assert.equal(opening.clipPath, "none");
@@ -943,7 +983,7 @@ try {
     }));
     assert.ok(buttons.every(({width, height, borderRadius}) => width === buttons[0].width &&
       height === width && borderRadius === "50%"), JSON.stringify(buttons));
-    assert.deepEqual(buttons.map(button => button.name), ["화면 테마 전환", "전체 화면", "화면 회전", "원격 오디오", "호스트 종료", "호스트 다시 시작", "연결 종료", "닫기"]);
+    assert.deepEqual(buttons.map(button => button.name), ["화면 테마 전환", "전체 화면", "화면 회전", "원격 오디오", "PC 종료", "PC 다시 시작", "연결 종료", "닫기"]);
     assert.ok(await header.evaluate(element => element.offsetHeight <= 130 &&
       element.querySelector(".dockMediaActions").getBoundingClientRect().top >=
         element.querySelector(".dockHeaderIntro").getBoundingClientRect().bottom));
@@ -983,7 +1023,20 @@ try {
       const hex = getComputedStyle(element).getPropertyValue("--desk-glass-highlight").trim();
       return `rgb(${Array.from(hex.slice(1).matchAll(/../g), ([channel]) => parseInt(channel, 16)).join(", ")})`;
     });
-    assert.equal(await monitor.evaluate(element => getComputedStyle(element).backgroundColor), highlightColor);
+    const surface = await monitor.evaluate(element => {
+      const style = getComputedStyle(element);
+      if (!element.hasAttribute("data-glass-ready")) return style.backgroundColor;
+      // The optical renderer takes over the CSS fill once its canvas is ready.
+      const canvas = element.querySelector("canvas");
+      if (!canvas?.width || !canvas.height) return "missing glass canvas";
+      const probe = document.createElement("span");
+      probe.style.color = style.getPropertyValue("--dock-button-bg");
+      element.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    assert.equal(surface, highlightColor);
     assert.equal(await drawer.locator(".dockNav :is([data-glass-highlight], .choiceIndicator)").evaluate(element => getComputedStyle(element).backgroundColor), highlightColor);
     assert.ok(await monitor.evaluate(element => Math.abs(element.offsetWidth / element.offsetHeight - 16/9) < .06));
     for (const name of ["출력할 모니터", "목록 새로고침", "호스트 화면 해상도", "모니터 1 제거"]) {
@@ -1042,15 +1095,15 @@ try {
     };
     const forward = await direction("연결");
     assert.deepEqual(forward, [1, -1, true]);
-    await header.getByRole("button", {name:"호스트 종료", exact:true}).waitFor();
-    await header.getByRole("button", {name:"호스트 다시 시작", exact:true}).waitFor();
+    await header.getByRole("button", {name:"PC 종료", exact:true}).waitFor();
+    await header.getByRole("button", {name:"PC 다시 시작", exact:true}).waitFor();
     const powerStack = await header.evaluate(element => {
       const boxes = [".dockShutdown", ".dockRestart", ".dockDisconnect", ".dockClose"].map(selector =>
         element.querySelector(selector).getBoundingClientRect());
       return boxes[0].left === boxes[2].left && boxes[1].left === boxes[3].left && boxes[0].bottom < boxes[2].top;
     });
     assert.ok(powerStack);
-    await drawer.getByRole("switch", {name:"호스트 화면 가리기", exact:true}).waitFor();
+    await drawer.getByRole("switch", {name:"화면 가리기", exact:true}).waitFor();
     assert.equal(await drawer.getByRole("button", {name:"잠금", exact:true}).count(), 0);
     if (captureDirectory) {
       await mkdir(captureDirectory, {recursive:true});
@@ -1145,7 +1198,7 @@ try {
     await frameSlider.press("ArrowRight");
     assert.equal(await frameSlider.inputValue(), "50");
     await disclosure(drawer, "고급 영상 설정").click();
-    assert.equal(await drawer.getByRole("switch", {name:"호스트 커서 표시", exact:true}).count(), 0);
+    assert.equal(await drawer.getByRole("switch", {name:"원격 커서 표시", exact:true}).count(), 0);
     const playout = slider(drawer, "재생 지연 상한");
     await playout.press("Home");
     await playout.press("ArrowRight");
@@ -1157,7 +1210,7 @@ try {
     await host.waitForFunction(() => window.qualityUpdates.some(quality => quality.mbps === 30 && quality.fps === 50 && quality.preset === 3));
     await segment(drawer, "입력").click();
     assert.equal(await drawer.getByRole("radio", {name:"커서", exact:true}).count(), 0);
-    const cursor = drawer.getByRole("switch", {name:"호스트 커서 표시", exact:true});
+    const cursor = drawer.getByRole("switch", {name:"원격 커서 표시", exact:true});
     assert.equal(await cursor.isDisabled(), true);
     await drawer.getByRole("radio", {name:"게임", exact:true}).click();
     assert.equal(await cursor.isEnabled(), true);
@@ -1189,8 +1242,8 @@ try {
     console.log("PASS panel input isolation, release, focus recovery, and uninterrupted video");
 
     await menu.click();
-    const shutdown = header.getByRole("button", {name:"호스트 종료", exact:true});
-    const restart = header.getByRole("button", {name:"호스트 다시 시작", exact:true});
+    const shutdown = header.getByRole("button", {name:"PC 종료", exact:true});
+    const restart = header.getByRole("button", {name:"PC 다시 시작", exact:true});
     const powerDialog = header.getByRole("dialog");
     await header.evaluate(element => {
       window.powerRenderedTogether = undefined;
@@ -1294,7 +1347,7 @@ try {
     await overlay.waitFor();
     assert.equal(await overlay.evaluate(element => getComputedStyle(element).pointerEvents), "none");
     assert.deepEqual(await overlay.locator("dt").allTextContents(), ["지연", "패킷 손실률", "네트워크 전송 속도", "프레임"]);
-    await overlay.getByText(/호스트 송출 12\.3 · 이 기기 수신 \d+(?:\.\d+)? Mbps/).waitFor();
+    await overlay.getByText(/송출 12\.3 · 수신 \d+(?:\.\d+)? Mbps/).waitFor();
     await header.getByRole("button", {name:"닫기", exact:true}).click();
     await drawer.waitFor({state:"detached"});
     await overlay.waitFor();
@@ -1415,12 +1468,12 @@ try {
   await drawer.getByRole("button", {name:/모니터 1/}).click();
   await host.waitForFunction(() => window.actions.includes("select-output"));
   if (nativeMouse === "ipad") {
-    assert.equal(await drawer.getByRole("radio", {name:"호스트 기기", exact:true}).isChecked(), true);
+    assert.equal(await drawer.getByRole("radio", {name:"실제 크기", exact:true}).isChecked(), true);
     const bitrate = slider(drawer, "목표 비트레이트");
     assert.equal(await bitrate.inputValue(),"500");
     assert.equal(await bitrate.getAttribute("max"),"500");
     await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps === 500 && q.width === 0 && q.height === 0));
-    await drawer.getByRole("radio", {name:"이 기기", exact:true}).click();
+    await drawer.getByRole("radio", {name:"화면 맞춤", exact:true}).click();
     await bitrate.press("Home");
     await adjustSlider(bitrate, 20, 10);
     await host.waitForFunction(()=>window.qualityUpdates.some(q=>q.mbps===20));
@@ -1434,7 +1487,12 @@ try {
     assert.equal(await delay.inputValue(), "200");
     console.log("PASS iPad original resolution and manual bitrate");
   }
-  await drawer.getByRole("radio", {name:"이 기기", exact:true}).click();
+  await drawer.getByRole("radio", {name:"직접 설정", exact:true}).click();
+  const customResolution = drawer.getByRole("combobox", {name:"전송 해상도", exact:true});
+  await customResolution.waitFor();
+  await drawer.getByRole("slider", {name:"확대", exact:true}).waitFor();
+  await drawer.getByRole("radio", {name:"화면 맞춤", exact:true}).click();
+  await customResolution.waitFor({state:"hidden"});
   await drawer.getByRole("button", {name:"화면 회전", exact:true}).click();
   assert.equal(await page.locator(".stage.rotated").count(),1);
   const surface = await page.locator("video").evaluate(v => [v.clientWidth, v.clientHeight].map(n => Math.round(n * devicePixelRatio)));
@@ -1604,6 +1662,45 @@ try {
   assert.equal(await page.locator(".stage.mouseCaptured").count(),1);
   if (!nativeMouse) assert.equal(await page.evaluate(() => document.pointerLockElement === document.querySelector("video")),true);
   await page.locator("video").evaluate(v => v.focus());
+  await host.waitForFunction(() => window.pointerMode === "pointer-relative");
+  const lockedVideo = page.locator("video");
+  const initialBounds = await lockedVideo.boundingBox();
+  await lockedVideo.evaluate(v => {window.prePromptTrack=v.srcObject.getVideoTracks()[0];});
+  for (const desktop of ["uac", "normal"]) {
+    await host.evaluate(() => {window.ops=[];window.control.send("input-desktop-pending");});
+    await page.waitForFunction(() => document.querySelector("video").tabIndex === -1);
+    assert.equal(await page.locator(".stage.mouseCaptured").count(), 1);
+    const timestamp = await lockedVideo.evaluate(v => new Promise(resolve =>
+      v.requestVideoFrameCallback((_, frame) => resolve(frame.rtpTimestamp))));
+    assert.ok(Number.isInteger(timestamp));
+    await host.evaluate(({desktop, timestamp}) => {
+      window.control.send("input-desktop-frame:" + desktop + ":" + timestamp);
+      window.control.send("input-desktop-ready");
+    }, {desktop, timestamp});
+    await page.waitForFunction(() => document.querySelector("video").tabIndex === 0);
+    assert.deepEqual(await lockedVideo.boundingBox(), initialBounds);
+    assert.equal(await lockedVideo.evaluate(v => v.srcObject.getVideoTracks()[0] === window.prePromptTrack), true);
+    if (!nativeMouse) assert.equal(await lockedVideo.evaluate(v => document.pointerLockElement === v), true);
+    assert.equal(await page.locator(".stage.mouseCaptured").count(), 1);
+    if (captureDirectory) await page.screenshot({path:resolve(captureDirectory, "locked-" + desktop + ".png")});
+    if (nativeMouse) await page.evaluate(() => {
+      for (const buttons of [1, 0]) window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[0,0,buttons,0,1]}));
+    });
+    else await page.mouse.click(videoBounds.x + videoBounds.width / 2, videoBounds.y + videoBounds.height / 2);
+    await host.waitForFunction(() => window.ops.filter(([op]) => op === 7).length === 2);
+    assert.deepEqual(await host.evaluate(() => window.ops.filter(([op]) => op === 2 || op === 7)),
+      [[7,0,1,0],[7,0,0,0]]);
+    if (nativeMouse && desktop === "uac") {
+      await host.evaluate(() => {window.ops=[];});
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[0,0,1,0,1]}));
+        window.dispatchEvent(new CustomEvent("desklink:mouse",{detail:[0,0,0,0,2]}));
+      });
+      await host.waitForFunction(() => window.ops.at(-1)?.[0] === 5);
+      assert.deepEqual(await host.evaluate(() => window.ops), [[7,0,1,0],[5,0,0,0]]);
+    }
+  }
+  console.log("PASS locked relative input and same video track across simulated consent and desktop return");
   await host.evaluate(() => { window.ops = []; });
   await page.evaluate(native => {
     const video = document.querySelector("video");
@@ -1719,7 +1816,7 @@ try {
   console.log(`PASS ${nativeMouse || "browser"} game mouse capture, relative report order, immediate Escape and F8 release`);
   const connectionTab = segment(drawer, "연결");
   await connectionTab.click();
-  const mute=drawer.getByRole("switch", {name:"호스트 스피커 음소거", exact:true});
+  const mute=drawer.getByRole("switch", {name:"스피커 음소거", exact:true});
   await mute.click();
   await host.waitForFunction(()=>window.actions.includes("mute"));
   await page.waitForFunction(el=>el.getAttribute("aria-checked") === "true",await mute.elementHandle());

@@ -76,6 +76,7 @@ type profile struct {
 	logs              hostLog
 	deviceTest        deviceTestControl
 	relay             hostRelay
+	relayUsers        int
 	updating          bool
 	updateStatus      string
 }
@@ -419,8 +420,8 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 		req.deviceTest = &p.deviceTest
 	}
 	p.Lock()
-	ctx = context.WithValue(ctx, qualityLimitKey{}, p.preferences.Quality)
 	ctx = context.WithValue(ctx, sessionAccessKey{}, p.preferences.Access)
+	ctx = p.withViewerSettings(ctx, v, req)
 	p.Unlock()
 	if ctx.Err() != nil {
 		return
@@ -442,7 +443,8 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 			return res.Candidates, err
 		}
 	}
-	if relay, ok := p.relay.candidate(); ok {
+	if relay := p.acquireSessionRelay(); relay != nil {
+		defer p.releaseSessionRelay()
 		ice.servers = append([]webrtc.ICEServer{relay.config}, ice.servers...)
 		ice.hostRelay = func(c *webrtc.ICECandidate) bool { return p.relay.observed(relay, c) }
 	}
@@ -509,7 +511,7 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{"accounts": rows, "name": p.name, "pending": p.a.decision != nil, "active": p.a.active,
 			"request": p.a.id, "viewer": p.a.viewer, "running": !p.a.paused, "startup": startupEnabled(),
 			"elevated": windows.GetCurrentProcessToken().IsElevated(),
-			"quality":  p.preferences.Quality, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion,
+			"theme":    p.preferences.Theme, "access": p.preferences.Access, "os": windowsVersion(), "version": hostVersion,
 			"relayEnabled": p.preferences.Relay, "relay": p.relay.state(),
 			"canUpdate": true, "updating": p.updating, "updateStatus": p.updateStatus}
 		p.a.Unlock()
@@ -529,34 +531,10 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		}
 		p.setRunning(!prefs.Paused, in.Action == "host-restart")
 		log.Printf("호스트 상태 변경 (%s)", in.Action)
-	case "quality":
-		if in.ID != "auto" && in.ID != "balanced" && in.ID != "economy" {
-			http.Error(w, "화질 설정이 올바르지 않습니다.", 400)
+	case "host-relay", "startup", "power-settings", "theme":
+		if code, err := p.changeHostSetting(in.Action, in.ID); err != nil {
+			http.Error(w, err.Error(), code)
 			return
-		}
-		prefs := p.preferences
-		prefs.Quality = in.ID
-		if err := p.savePreferences(prefs); err != nil {
-			http.Error(w, "화질 설정을 저장할 수 없습니다.", 500)
-			return
-		}
-	case "host-relay":
-		if in.ID != "on" && in.ID != "off" && in.ID != "retry" {
-			http.Error(w, "중계 설정이 올바르지 않습니다.", 400)
-			return
-		}
-		prefs := p.preferences
-		if in.ID != "retry" {
-			prefs.Relay = in.ID == "on"
-			if err := p.savePreferences(prefs); err != nil {
-				http.Error(w, "중계 설정을 저장할 수 없습니다.", 500)
-				return
-			}
-		}
-		if !prefs.Relay {
-			p.relay.stop()
-		} else if !prefs.Paused {
-			p.relay.start(p.ctx)
 		}
 	case "clipboard-access", "host-change-access":
 		if in.ID != "on" && in.ID != "off" {
@@ -571,16 +549,6 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := p.savePreferences(prefs); err != nil {
 			http.Error(w, "접근 설정을 저장할 수 없습니다.", 500)
-			return
-		}
-	case "startup":
-		if (in.ID != "on" && in.ID != "off") || setStartup(in.ID == "on") != nil {
-			http.Error(w, "Windows 시작 설정을 변경할 수 없습니다.", 500)
-			return
-		}
-	case "power-settings":
-		if err := openWindowsPowerSettings(); err != nil {
-			http.Error(w, "Windows 전원 설정을 열 수 없습니다.", 500)
 			return
 		}
 	case "logs":

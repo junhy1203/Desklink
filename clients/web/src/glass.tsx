@@ -30,13 +30,26 @@ export function useOpticalControls() {
   return available;
 }
 
+// The playback watchdog already sees each presented frame. Wake just the
+// visible surfaces from that callback, sharing one engine wakeup per sample.
+type SessionLenses = { hosts: Set<HTMLElement>; nextPaint: number };
+const sessionLenses = new WeakMap<HTMLVideoElement, SessionLenses>();
+
+export function presentSessionGlass(video: HTMLVideoElement, now: number) {
+  const lenses = sessionLenses.get(video);
+  if (!lenses || now < lenses.nextPaint || document.hidden) return;
+  lenses.nextPaint = now + 125;
+  for (const host of lenses.hosts) {
+    if (!host.closest("[data-panel-morphing]")) host.dispatchEvent(new Event("glass-measure"));
+  }
+}
+
 /** Keep the semantic control and its CSS appearance available while the lens loads. */
 export function Lens({ backdrop, video, disabled = false, optics }: {
   backdrop: string; video?: RefObject<HTMLVideoElement | null>; disabled?: boolean; optics?: GlassOptics;
 }) {
   const marker = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
-  const [strained, setStrained] = useState(false);
   useEffect(() => {
     const host = marker.current?.parentElement;
     if (!host || disabled) return;
@@ -60,37 +73,19 @@ export function Lens({ backdrop, video, disabled = false, optics }: {
   useEffect(() => {
     const source = video?.current;
     const host = marker.current?.parentElement;
-    if (!source || !host || disabled || !visible || strained || !source.requestVideoFrameCallback) return;
-    const drawer = host.closest(".dockDrawer");
-    let lastPaint = 0, sampleStart = performance.now(), late = 0, frames = 0, handle = 0;
-    let previousQuality = source.getVideoPlaybackQuality?.();
-    let dropWindows = 0;
-    const frame: VideoFrameRequestCallback = (now, metadata) => {
-      frames++;
-      if (now - metadata.expectedDisplayTime > 25) late++;
-      if (now - sampleStart >= 1500) {
-        const quality = source.getVideoPlaybackQuality?.();
-        if (quality && previousQuality) {
-          const total = quality.totalVideoFrames - previousQuality.totalVideoFrames;
-          const dropped = quality.droppedVideoFrames - previousQuality.droppedVideoFrames;
-          dropWindows = total >= 15 && dropped / total > .15 ? dropWindows + 1 : 0;
-        }
-        previousQuality = quality;
-        if ((frames >= 8 && late / frames > .25) || dropWindows >= 2) { setStrained(true); return; }
-        frames = late = 0;
-        sampleStart = now;
-      }
-      // Wake the local lens for new video only. Keep the upstream continuous render loop off.
-      if (now - lastPaint >= 125 && !drawer?.hasAttribute("data-panel-morphing")) {
-        host.dispatchEvent(new Event("glass-measure"));
-        lastPaint = now;
-      }
-      handle = source.requestVideoFrameCallback(frame);
+    if (!source || !host || disabled || !visible || !source.requestVideoFrameCallback) return;
+    let lenses = sessionLenses.get(source);
+    if (!lenses) {
+      lenses = { hosts: new Set(), nextPaint: 0 };
+      sessionLenses.set(source, lenses);
+    }
+    lenses.hosts.add(host);
+    return () => {
+      lenses.hosts.delete(host);
+      if (!lenses.hosts.size) sessionLenses.delete(source);
     };
-    handle = source.requestVideoFrameCallback(frame);
-    return () => source.cancelVideoFrameCallback(handle);
-  }, [video, visible, disabled, strained]);
-  return <><span aria-hidden="true" className="lensBacking" ref={marker}/>{visible && !disabled && !strained &&
+  }, [video, visible, disabled]);
+  return <><span aria-hidden="true" className="lensBacking" ref={marker}/>{visible && !disabled &&
     (!video || video.current?.requestVideoFrameCallback !== undefined) &&
     <GlassLayer material="clear" backdrop={backdrop} swell={false} pull={false} optics={optics}
       except={video ? ".sessionDrawer, .menuBackdrop, .menuBall" : ".appRoutes button, .hostRoutes button, .dockSegments label"}/>}</>;

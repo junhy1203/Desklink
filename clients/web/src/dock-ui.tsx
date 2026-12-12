@@ -10,7 +10,7 @@ function preloadable<Props extends object>(importModule: () => Promise<{default:
     return module;
   });
   const Deferred = lazy(load);
-  return {load, get: () => loaded ?? Deferred};
+  return {load, get: () => loaded ?? Deferred, current: () => loaded};
 }
 const switchControl = preloadable(() => import("./components/liquid-glass/controls/Switch"));
 const rangeControl = preloadable(() => import("./components/liquid-glass/controls/RangeSlider"));
@@ -25,20 +25,28 @@ export function DockSection({ title, status, children }: {title: string; status?
   return <section className="dockSection"><header><h3>{title}</h3>{status}</header><div className="dockSectionBody">{children}</div></section>;
 }
 
-export function DockDetails({ title, note, iconOnly = false, children }: {
-  title: string; note?: string; iconOnly?: boolean; children: ReactNode;
+export function DockDetails({ title, note, iconOnly = false, children, onOpen }: {
+  title: string; note?: string; iconOnly?: boolean; children: ReactNode; onOpen?: () => void;
 }) {
   const motion = useRef<Animation | null>(null);
-  useEffect(() => () => motion.current?.cancel(), []);
+  const sizing = useRef<ResizeObserver | null>(null);
+  useLayoutEffect(() => () => {
+    sizing.current?.disconnect();
+    motion.current?.cancel();
+  }, []);
 
   function toggle(event: MouseEvent<HTMLElement>) {
     const summary = event.currentTarget;
     const details = summary.parentElement as HTMLDetailsElement;
     const content = summary.nextElementSibling as HTMLElement;
     const opening = !details.open || content.inert;
+    if (opening) onOpen?.();
     const height = details.open ? content.offsetHeight : 0;
     event.preventDefault();
+    sizing.current?.disconnect();
+    sizing.current = null;
     motion.current?.cancel();
+    content.style.removeProperty("height");
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       details.open = opening;
       content.inert = false;
@@ -49,23 +57,42 @@ export function DockDetails({ title, note, iconOnly = false, children }: {
     details.open = true;
     content.inert = !opening;
     summary.setAttribute("aria-expanded", String(opening));
-    const expanded = content.offsetHeight;
-    const keyframes = opening ? [
-      { height: `${height}px`, easing: sessionEase },
-      { height: `${expanded + Math.min(5, expanded * .025)}px`, offset: .8, easing: sessionEase },
-      { height: `${expanded}px` },
-    ] : [{ height: `${height}px` }, { height: "0px" }];
-    const animation = content.animate(keyframes, {
-      duration: opening ? 330 : 235, easing: opening ? "linear" : sessionEase, fill: "both",
-    });
-    motion.current = animation;
-    animation.onfinish = () => {
-      details.open = opening;
-      content.inert = false;
-      summary.removeAttribute("aria-expanded");
-      motion.current = null;
-      animation.cancel();
-    };
+    function animate(from: number, to: number, duration: number) {
+      motion.current?.cancel();
+      const keyframes = opening && to > from ? [
+        { height: `${from}px`, easing: sessionEase },
+        { height: `${to + Math.min(5, (to - from) * .025)}px`, offset: .8, easing: sessionEase },
+        { height: `${to}px` },
+      ] : [{ height: `${from}px`, easing: sessionEase }, { height: `${to}px` }];
+      const animation = content.animate(keyframes, { duration, fill: "both" });
+      motion.current = animation;
+      animation.onfinish = () => {
+        if (motion.current !== animation) return;
+        // Hold the last measured height until ResizeObserver can animate the
+        // next one. Returning to auto here exposes a late reply for one frame.
+        if (opening && onOpen) content.style.height = `${to}px`;
+        details.open = opening;
+        content.inert = false;
+        summary.removeAttribute("aria-expanded");
+        motion.current = null;
+        animation.cancel();
+      };
+    }
+    const body = content.firstElementChild as HTMLElement;
+    let target = opening ? body.offsetHeight : 0;
+    animate(height, target, opening ? 330 : 235);
+    if (opening && onOpen) {
+      // Measure the natural body, never the animated clip. A late reply may
+      // arrive even after the original opening animation has finished.
+      sizing.current = new ResizeObserver(() => {
+        const next = body.offsetHeight;
+        if (!next || !details.open || content.inert || next === target) return;
+        const from = motion.current ? content.offsetHeight : target;
+        target = next;
+        animate(from, next, Math.min(330, 160 + Math.abs(next - from)));
+      });
+      sizing.current.observe(body);
+    }
   }
 
   return <details className={iconOnly ? "dockDisclosure dockDisclosureMore" : "dockDisclosure"}>
@@ -148,7 +175,16 @@ type ToggleProps = {
 
 export function SlidingToggle(props: ToggleProps) {
   const optics = useOpticalControls();
-  const [Switch] = useState(switchControl.get);
+  const [Switch, setSwitch] = useState(switchControl.current);
+  const [holding, setHolding] = useState(false);
+  useEffect(() => {
+    if (!optics || Switch) return;
+    let active = true;
+    void switchControl.load().then(module => {
+      if (active) setSwitch(() => module.default);
+    }).catch(() => { /* Keep the native fallback available. */ });
+    return () => { active = false; };
+  }, [optics, Switch]);
   const accent = useContext(DockControlAccent);
   const [rollback, reset] = useState(0);
   const actual = useRef(props.checked);
@@ -158,8 +194,8 @@ export function SlidingToggle(props: ToggleProps) {
     try { await props.change(next); }
     finally { requestAnimationFrame(() => { if (actual.current !== next) reset(n => n + 1); }); }
   }
-  if (!optics) return <PlainToggle {...props}/>;
-  return <Suspense fallback={<PlainToggle {...props}/>}><div className="toggleRow glassSwitch" data-control="official"
+  if (!optics || !Switch || holding) return <PlainToggle {...props} hold={setHolding}/>;
+  return <div className="toggleRow glassSwitch" data-control="official"
     onKeyDownCapture={event => {
       if (event.repeat || ![" ", "Enter"].includes(event.key)) return;
       event.preventDefault();
@@ -173,15 +209,20 @@ export function SlidingToggle(props: ToggleProps) {
     }}>
     <Switch key={rollback} checked={props.checked} disabled={props.disabled} label={props.label} description={props.description}
       size="sm" labelSide="left" color={accent} onChange={update}/>
-  </div></Suspense>;
+  </div>;
 }
 
-function PlainToggle({ label, checked, change, disabled = false, description }: ToggleProps) {
+function PlainToggle({ label, checked, change, disabled = false, description, hold }: ToggleProps & { hold: (active: boolean) => void }) {
   const [progress, setProgress] = useState<number>();
   const drag = useRef<{ id: number; x: number; moved: boolean } | null>(null);
   const skipClick = useRef(false);
   const id = useId();
-  const cancel = () => { drag.current = null; setProgress(undefined); };
+  const cancel = () => {
+    drag.current = null;
+    setProgress(undefined);
+    // Let the browser deliver the click to the same button after pointerup.
+    requestAnimationFrame(() => { if (!drag.current) hold(false); });
+  };
   return <div className="toggleRow">
     <label htmlFor={id}>{label}{description && <small>{description}</small>}</label>
     <button id={id} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
@@ -189,6 +230,7 @@ function PlainToggle({ label, checked, change, disabled = false, description }: 
       data-sliding={progress !== undefined || undefined}
       onPointerDown={e => {
         if (!e.isPrimary || e.button !== 0 || disabled) return;
+        hold(true);
         skipClick.current = false;
         drag.current = { id: e.pointerId, x: e.clientX, moved: false };
         e.currentTarget.setPointerCapture(e.pointerId);
