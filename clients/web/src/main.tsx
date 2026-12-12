@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
-import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { GlassControlButton } from "./glass-control-button";
 import { createRoot } from "react-dom/client";
 import { Session, touchKeepsMousePosition, type ConnectionChoice, type Metrics, type ViewerSession } from "./session";
 import { languageHoldMs, scans } from "./keys";
@@ -19,7 +20,7 @@ function nativeControl(action: "mouse" | "session", value: string) {
   else location.assign(`desklink-app://${action}?value=${value}`);
   return Boolean(control);
 }
-import { Dashboard } from "./dashboard";
+import { Dashboard, type DashboardAccount } from "./dashboard";
 import { FloatingControl } from "./floating-control";
 import { closedKeyboard, KeyboardLauncher, VirtualKeyboard, type KeyboardPanelState, type KeyboardPlacement, type VirtualStroke } from "./virtual-keyboard";
 import { Lens, prepareSessionGlass } from "./glass";
@@ -27,9 +28,11 @@ import { Icon, Logo, useTheme } from "./design";
 import { Manager } from "./host-dashboard";
 import { useClipboardSync } from "./clipboard";
 import { directKey } from "./peer-security";
-import { sessionTabs, useDrawerMotion, useDrawerPages } from "./session-drawer";
+import { sessionTabs, useAnchoredPanelMotion, useDrawerPages } from "./session-drawer";
 import { SessionNotices } from "./session-notices";
+import { ConnectionConfirmation, ConnectionExit, ConnectionFailure, ConnectionGraphic, ConnectionWindow, type ConnectionHandoff, type ConnectionExitKind } from "./connection-window";
 import "./material.css";
+import "virtual:desklink-glass.css";
 import "./studio.css";
 import "./session-studio.css";
 import "./controls.css";
@@ -41,21 +44,37 @@ type DirectContact = {
 const wheelUnitsPerPixel = 1.2; // About 100 CSS pixels per 120-unit Windows wheel notch.
 const mouseButtonBits = [1, 4, 2];
 const powerCountdownMs = 3500;
-const dockAccent = "#69c8ff";
+const powerResponseMs = 25000;
+const bootRetryMs = 4000;
+const bootVideoTimeoutMs = 30_000;
+const bootStatus = "Windows 부팅 및 Desklink 시작 대기 중";
+const bootSteps = [bootStatus];
+const dockAccent = "#a9c3d3";
 const headerOptics = { light: 0, cursorLight: false };
 const powerActions = {
   shutdown: { code: 2, verb: "종료", icon: "power" },
   restart: { code: 1, verb: "다시 시작", icon: "refresh" },
 } as const;
+type ConnectionTarget = { target: string; name: string };
+type ExitTransition = { kind: ConnectionExitKind; phase: "starting" | "waiting" | "ended"; reboot?: ConnectionTarget };
 
 function mouseFromTouch(event: MouseEvent) {
   return (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } })
     .sourceCapabilities?.firesTouchEvents === true;
 }
 
-function App({preview}: {preview?: SessionConstructor}) {
+function App({preview, connectionPreview = false, previewAccount}: {
+  preview?: SessionConstructor; connectionPreview?: boolean; previewAccount?: DashboardAccount;
+}) {
   const [closingTools, setClosingTools] = useState(false);
-  const [retryTarget, setRetryTarget] = useState<{ target: string; name: string }>();
+  const [connectionFailure, setConnectionFailure] = useState<ConnectionTarget & { reason: string }>();
+  const [exit, setExit] = useState<ExitTransition>();
+  const [bootTarget, setBootTarget] = useState<ConnectionTarget>();
+  const powerRequest = useRef<{ session: ViewerSession; kind: keyof typeof powerActions; showingBoot: boolean }>(null);
+  const rebootedSession = useRef<ViewerSession>(null);
+  const pageLeaving = useRef(false);
+  const [previewScenario, setPreviewScenario] = useState(() =>
+    connectionPreview && new URLSearchParams(location.search).get("scenario") === "conflict-view" ? "conflict-view" : "success");
   const [, setTheme] = useTheme();
   const [displayMode, setDisplayMode] = useState<"device" | "host" | "custom">("device");
   const customDisplay = useRef<{ view: "fit" | "actual" | "fill" | "zoom"; zoom: number; resolution: string } | undefined>(undefined);
@@ -130,10 +149,11 @@ function App({preview}: {preview?: SessionConstructor}) {
   const mouseCapture = useRef<MouseCaptureRequest | null>(null);
   const autoMouseFailed = useRef(false);
   const floatingButton = useRef<HTMLButtonElement>(null);
+  const pressedDrawerBackdrop = useRef(false);
   const keyboardButton = useRef<HTMLButtonElement>(null);
   const [choosingKeyboard, setChoosingKeyboard] = useState(false);
   const [keyboardPanel, setKeyboardPanel] = useState<KeyboardPanelState>(closedKeyboard);
-  const drawerPanel = useDrawerMotion(drawer, closingTools, floatingButton, setClosingTools);
+  const drawerPanel = useAnchoredPanelMotion(drawer, closingTools, floatingButton, setClosingTools);
   const pages = useDrawerPages(drawer);
   const toolPage = pages.page;
   const escapeKeyUp = useRef<number | undefined>(undefined);
@@ -164,22 +184,109 @@ function App({preview}: {preview?: SessionConstructor}) {
     [message, setMessage] = useState("연결 대기"),
     [metrics, setMetrics] = useState<Metrics>({});
   const [conflict, setConflict] = useState<{ canView: boolean; canJoin: boolean }>();
+  const [connectionSteps, setConnectionSteps] = useState<string[]>([]);
+  const [connectionHandoff, setConnectionHandoff] = useState<ConnectionHandoff>();
+  const [connectionWindowVisible, setConnectionWindowVisible] = useState(false);
+  const connectionRelay = useRef<HTMLSpanElement>(null);
+  const reconnecting = message === "네트워크 재연결 중";
+  const connectionReady = busy && firstVideo && message === "연결됨" && !desktopBlocked;
+  const showConnection = busy && !exit && (Boolean(conflict) || (!desktopBlocked && !drawer && !connectionReady));
+  const remoteSurfaceActive = busy && !showConnection && !exit;
+  const stageVisible = busy || Boolean(exit || bootTarget || connectionFailure);
+  const waitingForRestart = exit?.phase === "waiting";
+  useLayoutEffect(() => {
+    const relay = connectionRelay.current;
+    setConnectionWindowVisible(showConnection);
+    if (!relay || showConnection || !connectionReady) {
+      setConnectionHandoff(undefined);
+      return;
+    }
+    const animate = matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    const origin = animate ? relay.getBoundingClientRect() : undefined;
+    setConnectionHandoff({ phase: "confirming", origin });
+    const confirmation = animate ? window.setTimeout(() => setConnectionHandoff({ phase: "leaving", origin }), 500) : undefined;
+    const completion = window.setTimeout(() => setConnectionHandoff(undefined), animate ? 780 : 330);
+    return () => {
+      window.clearTimeout(confirmation);
+      window.clearTimeout(completion);
+    };
+  }, [showConnection, connectionReady]);
+  function recordConnectionStep(step: string) {
+    setConnectionSteps(steps => {
+      const last = steps.at(-1);
+      if (step === last) return steps;
+      if (step === "네트워크 재연결 중") return [step];
+      if (step.startsWith("호스트 승인 대기 · ") && last?.startsWith("호스트 승인 대기 · ")) {
+        return [...steps.slice(0, -1), step];
+      }
+      return [...steps, step];
+    });
+  }
   const chooseConnection = useRef<(choice: ConnectionChoice) => void>(null);
   function resolveConflict(choice: ConnectionChoice) {
     chooseConnection.current?.(choice);
     chooseConnection.current = null;
     setConflict(undefined);
   }
+  function cancelConnection() {
+    const cancelRestart = powerRequest.current?.kind === "restart";
+    if (cancelRestart) {
+      powerRequest.current = null;
+      setExit(undefined);
+    }
+    setBootTarget(undefined);
+    resolveConflict("cancel");
+    session.current?.close(cancelRestart || reconnecting && !bootTarget ? "연결 종료" : "연결 요청 취소");
+  }
+  const retryBoot = useEffectEvent(() => {
+    if (bootTarget && !pageLeaving.current) void connect(bootTarget.target, bootTarget.name, true);
+  });
+  useEffect(() => {
+    if (!bootTarget || busy) return;
+    const timer = window.setTimeout(() => retryBoot(), bootRetryMs);
+    return () => window.clearTimeout(timer);
+  }, [bootTarget, busy]);
+  useEffect(() => {
+    if (!exit || exit.phase === "waiting" || (exit.phase === "starting" && exit.kind !== "restart")) return;
+    const timer = window.setTimeout(() => {
+      if (exit.phase === "starting") {
+        const request = powerRequest.current;
+        if (request?.kind !== "restart") return;
+        request.showingBoot = true;
+        setExit({ kind: "restart", phase: "waiting" });
+      } else {
+        setExit(undefined);
+        if (exit.reboot) {
+          setConnectionSteps(bootSteps);
+          setBootTarget(exit.reboot);
+        }
+      }
+    }, matchMedia("(prefers-reduced-motion: reduce)").matches ? 300 : 720);
+    return () => window.clearTimeout(timer);
+  }, [exit]);
   const video = useRef<HTMLVideoElement>(null),
     stage = useRef<HTMLElement>(null),
     session = useRef<ViewerSession | null>(null);
-  const keyboardAllowed = busy && firstVideo && message === "연결됨" && !desktopBlocked && input.mode !== "view";
+  useLayoutEffect(() => {
+    if (!bootTarget || !connectionReady || !session.current) return;
+    rebootedSession.current = session.current;
+    setBootTarget(undefined);
+  }, [bootTarget, connectionReady]);
+  useEffect(() => {
+    const attempt = session.current;
+    if (!bootTarget || !attempt || message !== "연결됨" || firstVideo || desktopBlocked) return;
+    const timer = window.setTimeout(() => {
+      if (session.current === attempt) attempt.close("첫 화면을 받지 못했습니다.");
+    }, bootVideoTimeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [bootTarget, message, firstVideo, desktopBlocked]);
+  const keyboardAllowed = busy && !exit && firstVideo && message === "연결됨" && !desktopBlocked && input.mode !== "view";
   useEffect(() => {
     if (keyboardAllowed) return;
     setChoosingKeyboard(false);
     setKeyboardPanel(closedKeyboard);
   }, [keyboardAllowed]);
-  const clipboardAvailable = busy && message === "연결됨" && input.mode !== "view" && access?.clipboard === true;
+  const clipboardAvailable = busy && !exit && message === "연결됨" && input.mode !== "view" && access?.clipboard === true;
   const clipboard = useClipboardSync(session.current, clipboardAvailable);
   const release = () => {
     clearTimeout(wheelFallback.current.timer);
@@ -246,11 +353,13 @@ function App({preview}: {preview?: SessionConstructor}) {
     setPowerAction(undefined);
   }
   function openSessionSettings() {
+    if (powerRequest.current) return;
     stopMouseCapture();
     release();
     setChoosingKeyboard(false);
     setKeyboardPanel(panel => panel.open ? { ...panel, open: false } : panel);
     setClosingTools(false);
+    pressedDrawerBackdrop.current = false;
     setDrawer(true);
   }
   function toggleVirtualKeyboard() {
@@ -422,16 +531,24 @@ function App({preview}: {preview?: SessionConstructor}) {
     const hide = () => {
       if (document.hidden) stopMouseCapture();
     };
-    const leave = () => session.current?.close("연결 종료");
+    const leave = () => {
+      pageLeaving.current = true;
+      setBootTarget(undefined);
+      setExit(undefined);
+      session.current?.close("연결 종료");
+    };
+    const resume = () => { pageLeaving.current = false; };
     window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", resume);
     window.addEventListener("blur", stopMouseCapture);
     document.addEventListener("visibilitychange", hide);
     return () => {
       window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", resume);
       window.removeEventListener("blur", stopMouseCapture);
       document.removeEventListener("visibilitychange", hide);
       stopMouseCapture();
-      session.current?.close("연결 종료");
+      leave();
     };
   }, []);
   useEffect(() => {
@@ -448,12 +565,13 @@ function App({preview}: {preview?: SessionConstructor}) {
       window.removeEventListener("resize", tune);
     };
   }, [options, rotated, captureCursor]);
-  async function connect(target: string, name = "Windows 호스트") {
+  async function connect(target: string, name = "Windows 호스트", afterRestart = false) {
     if (!video.current || session.current) return;
     autoMouseFailed.current = false;
     indirectInput.current = false;
-    setRetryTarget(undefined);
+    setConnectionFailure(undefined);
     setMessage("연결 준비 중");
+    setConnectionSteps(afterRestart ? [bootStatus, "연결 준비 중"] : ["연결 준비 중"]);
     setMetrics({});
     setBusy(true);
     setViewOnly(false);
@@ -492,25 +610,56 @@ function App({preview}: {preview?: SessionConstructor}) {
     lastRecovery.current = -15000;
     const Transport = preview ?? Session;
     let candidate: ViewerSession | null = null;
+    let connectedOnce = false;
+    let hostName = name;
+    const endConnection = (reason: string) => {
+      if (session.current !== candidate) return;
+      const request = powerRequest.current;
+      powerRequest.current = null;
+      resolveConflict("cancel");
+      stopMouseCapture();
+      session.current = null;
+      cancelPowerPrompt();
+      powerTrigger.current = null;
+      setClosingTools(false);
+      setDrawer(false);
+      setBusy(false);
+      setFirstVideo(false);
+      setDesktopBlocked(false);
+      setLocalDesktopRequired(false);
+      setMessage(reason);
+      const destination = { target, name: hostName };
+      if (pageLeaving.current) return;
+      if (request && request.session === candidate) {
+        if (request.kind === "restart" && request.showingBoot) {
+          setExit(undefined);
+          setConnectionSteps(bootSteps);
+          setBootTarget(destination);
+        } else {
+          setExit({ kind: request.kind, phase: "ended", reboot: request.kind === "restart" ? destination : undefined });
+        }
+        return;
+      }
+      const canceled = reason === "연결 종료" || reason === "연결 요청 취소";
+      if (afterRestart && (!candidate || rebootedSession.current !== candidate) && !canceled) {
+        setConnectionSteps(bootSteps);
+        setBootTarget(destination);
+        return;
+      }
+      setBootTarget(undefined);
+      if (connectedOnce) setExit({ kind: "disconnect", phase: "ended" });
+      if (!canceled) setConnectionFailure({ ...destination, reason });
+    };
     try {
       candidate = new Transport(
         video.current,
         (status) => {
+          if (status === "연결됨") connectedOnce = true;
           if (status !== "연결됨" && mouseCapture.current) stopMouseCapture();
           setMessage(status);
+          recordConnectionStep(status === "연결됨" ? "첫 화면을 기다리는 중" : status);
         },
-        (m) => {
-          resolveConflict("cancel");
-          stopMouseCapture();
-          session.current = null;
-          cancelPowerPrompt();
-          powerTrigger.current = null;
-          setClosingTools(false);
-          setDrawer(false);
-          setBusy(false);
-          setMessage(m);
-          if (m !== "연결 종료" && m !== "연결 요청 취소") setRetryTarget({target,name});
-        },
+        endConnection,
         setMetrics,
         () => {
           setAudible(false);
@@ -521,7 +670,7 @@ function App({preview}: {preview?: SessionConstructor}) {
           if (action === "mute") setHostMute(enabled);
         },
         setTouchStatus,
-        setPeer,
+        resolvedName => { hostName = resolvedName; setPeer(resolvedName); },
         receiveIMEStatus,
         setMouseNotice,
         (blocked, localRequired) => {
@@ -538,16 +687,16 @@ function App({preview}: {preview?: SessionConstructor}) {
       await candidate.start(target, captureOptions, ({ canView, canJoin }) => new Promise(resolve => {
         chooseConnection.current = resolve;
         setConflict({ canView, canJoin });
+        recordConnectionStep("다른 기기가 이 PC에 연결 중입니다.");
       }), () => {
         stopMouseCapture();
         setViewOnly(true);
       }, key, () => { if (candidate && session.current === candidate) readPermissions(candidate); });
     } catch (err) {
       if (session.current !== candidate) return;
-      const m = err instanceof Error ? err.message : "연결 실패";
-      candidate?.close(m);
-      setBusy(false);
-      setMessage(m);
+      const reason = err instanceof Error ? err.message : "연결 실패";
+      if (candidate) candidate.close(reason);
+      else endConnection(reason);
     }
   }
   function coords(v: HTMLVideoElement, clientX: number, clientY: number, clamp: boolean) {
@@ -1407,7 +1556,7 @@ function App({preview}: {preview?: SessionConstructor}) {
       if (!e.repeat) capturedEscapeEdge(down);
       return;
     }
-    if (drawer || input.mode === "view") return;
+    if (drawer || powerRequest.current || input.mode === "view") return;
     const iPad = iPadApp || navigator.platform === "iPad" ||
       (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     const nativeLanguage = iPadApp && (navigator.userAgent.includes("DesklinkKeys/1") ||
@@ -1489,6 +1638,7 @@ function App({preview}: {preview?: SessionConstructor}) {
     const pending = pendingPower.current;
     if (!pending) return;
     pendingPower.current = null;
+    const kind = powerAction;
     let sent = false;
     try {
       if (power && !powerDisabled && pending.session === session.current)
@@ -1496,13 +1646,31 @@ function App({preview}: {preview?: SessionConstructor}) {
     } catch { /* The control channel can close between the check and send. */ }
     pending.finish(sent);
     cancelPowerPrompt();
-    if (!sent) setNotice("전원 요청을 전송할 수 없습니다.");
+    if (sent && kind) {
+      powerRequest.current = { session: pending.session, kind, showingBoot: false };
+      stopMouseCapture();
+      powerTrigger.current = null;
+      setClosingTools(false);
+      setDrawer(false);
+      setExit({ kind, phase: "starting" });
+    } else setNotice("전원 요청을 전송할 수 없습니다.");
   });
   useEffect(() => {
     if (!powerCountdown) return;
     const timer = window.setTimeout(() => completePower(), Math.max(0, powerCountdown.deadline - performance.now()));
     return () => window.clearTimeout(timer);
   }, [powerCountdown]);
+  useEffect(() => {
+    if (exit?.kind !== "shutdown" || exit.phase !== "starting") return;
+    const timer = window.setTimeout(() => {
+      if (!powerRequest.current) return;
+      powerRequest.current = null;
+      setExit(undefined);
+      setDrawer(true);
+      setNotice("PC가 전원 요청에 응답하지 않았습니다.");
+    }, powerResponseMs);
+    return () => window.clearTimeout(timer);
+  }, [exit]);
   function runPowerCountdown(startedAt: number) {
     setPowerCountdown({deadline: startedAt + powerCountdownMs, elapsed: performance.now() - startedAt});
   }
@@ -1541,33 +1709,55 @@ function App({preview}: {preview?: SessionConstructor}) {
     changeCursor={visible => setOptions(current => ({...current, hideCursor: !visible}))}/>;
   return (
     <>
-      {import.meta.env.DEV && preview ? !busy && <main className="stage">
+      {import.meta.env.DEV && preview && !previewAccount ? !stageVisible && <main className="stage">
+        {connectionPreview ? <div className="connectionOverlay">
+          <article className="connectionWindow">
+            <ConnectionGraphic mode="idle"/>
+            <div className="connectionDetails">
+              <h1>테스트 PC</h1>
+              <p className="connectionDetail">시나리오를 선택하고 연결을 테스트하세요.</p>
+            </div>
+            <div className="connectionActions">
+              <select aria-label="연결 시나리오" value={previewScenario} onChange={event => setPreviewScenario(event.target.value)}>
+                <option value="success">일반 연결</option>
+                <option value="approval">호스트 승인 대기</option>
+                <option value="conflict">기존 연결 감지</option>
+                <option value="conflict-view">기존 연결 감지 · 보기만 허용</option>
+                <option value="failure">호스트 응답 없음</option>
+              </select>
+              <GlassControlButton type="button" className="deskButton primary"
+                onClick={() => void connect(previewScenario, "테스트 PC")}>테스트 연결</GlassControlButton>
+            </div>
+          </article>
+        </div> :
         <article className="connectStatus sessionProgress">
           <span className="connectGlyph"><Icon name="computer" size={26}/></span>
           <h1>테스트 PC</h1>
           <p>모의 원격 화면과 세션 제어판을 테스트합니다.</p>
-          <button type="button" className="deskButton primary" onClick={() => void connect("preview", "테스트 PC")}>테스트 연결</button>
-        </article>
-      </main> : <Dashboard connect={connect} hidden={busy} status={message}
-        retry={retryTarget && (() => void connect(retryTarget.target, retryTarget.name))}
-        quality={<QualityPanel value={options} onChange={setOptions}/>}
-        input={inputSettings}
+          <GlassControlButton type="button" className="deskButton primary" onClick={() => void connect("preview", "테스트 PC")}>테스트 연결</GlassControlButton>
+        </article>}
+      </main> : <Dashboard connect={connect} hidden={stageVisible}
+        previewAccount={previewAccount}
         direct={<article>
           <Logo size={44}/><h1>호스트 직접 연결</h1>
           <form onSubmit={event => { event.preventDefault(); void connect(code.trim()); }}>
             <label htmlFor="invite">호스트 초대 코드</label>
             <input id="invite" type="password" autoComplete="off" required value={code}
               onChange={event => setCode(event.target.value)} />
-            <button className="deskButton primary" disabled={!code.trim()}>연결 요청</button>
+            <GlassControlButton type="submit" className="deskButton primary" disabled={!code.trim()}>연결 요청</GlassControlButton>
           </form>
         </article>} />}
         <section
           ref={stage}
           className={"stage" + (rotated ? " rotated" : "") + (directTouch ? " directTouch" : "") + (mouseCaptured ? " mouseCaptured" : "") +
             (localAutoCursor && (options.hideCursor || showRetainedCursor) ? " hideNativeCursor" : "")}
+          data-session-active={remoteSurfaceActive}
           data-keyboard-controls={keyboardAllowed}
           data-keyboard-docked={keyboardAllowed && keyboardPanel.open && keyboardPanel.placement === "docked"}
-          hidden={!busy}
+          hidden={!stageVisible}
+          onContextMenu={event => {
+            if (remoteSurfaceActive && !(event.target instanceof HTMLTextAreaElement)) event.preventDefault();
+          }}
           onKeyDown={(e) => {
             if (drawer && e.key === "Escape") {
               e.preventDefault();
@@ -1583,7 +1773,7 @@ function App({preview}: {preview?: SessionConstructor}) {
             }
           }}
         >
-          <div className="sessionVideoSurface">
+          <div className="sessionVideoSurface" inert={!remoteSurfaceActive}>
           <video
             ref={video}
             autoPlay
@@ -1594,7 +1784,6 @@ function App({preview}: {preview?: SessionConstructor}) {
             tabIndex={drawer || desktopBlocked ? -1 : 0}
             aria-label="원격 데스크톱"
             draggable={false}
-            onContextMenu={(e) => e.preventDefault()}
             onPointerMove={(e) => pointer(e, "move")}
             onPointerDown={(e) => pointer(e, "down")}
             onPointerUp={(e) => pointer(e, "up")}
@@ -1654,30 +1843,31 @@ function App({preview}: {preview?: SessionConstructor}) {
             <div
               className="menuBackdrop"
               aria-hidden="true"
-              onPointerDown={event => event.stopPropagation()}
-              onClick={event => { event.stopPropagation(); if (powerAction) cancelPowerPrompt(); else dismissMenu(); }}
+              onPointerDown={event => {
+                event.stopPropagation();
+                pressedDrawerBackdrop.current = event.isPrimary && event.button === 0;
+              }}
+              onPointerCancel={() => { pressedDrawerBackdrop.current = false; }}
+              onClick={event => {
+                event.stopPropagation();
+                if (!pressedDrawerBackdrop.current) return;
+                pressedDrawerBackdrop.current = false;
+                if (powerAction) cancelPowerPrompt();
+                else dismissMenu();
+              }}
               onContextMenu={event => event.preventDefault()}
             />
           )}
-          {conflict && busy && (
-            <div className="connectStatus" role="dialog" aria-label="기존 연결">
-              <b>{peer}</b>
-              <span>다른 기기가 이 PC에 연결 중입니다.</span>
-              {conflict.canJoin && <button onClick={() => resolveConflict("join")}>함께 제어</button>}
-              {conflict.canView && <button onClick={() => resolveConflict("view")}>함께 보기</button>}
-              <button onClick={() => resolveConflict("replace")}>기존 연결 종료 후 연결</button>
-              <button onClick={() => resolveConflict("cancel")}>취소</button>
-            </div>
-          )}
-          {!conflict && !desktopBlocked && (message !== "연결됨" || !firstVideo) && !drawer && busy && (
-            <div className="connectStatus sessionProgress" role="group" aria-label="연결 진행">
-              <span className="connectGlyph"><Icon name="computer" size={26}/></span>
-              <h2>{peer || "Windows 호스트"}</h2>
-              <p role="status"><i aria-hidden="true"/>{message === "연결됨" ? "첫 화면을 기다리는 중" : message}</p>
-              <button className="deskButton" onClick={() => session.current?.close("연결 요청 취소")}>연결 취소</button>
-            </div>
-          )}
-          {busy && firstVideo && <FloatingControl stage={stage} control={floatingButton} expanded={drawer} video={video} optical={!rotated && !desktopBlocked}
+          {(waitingForRestart || !exit && (connectionWindowVisible || bootTarget && !busy)) && <ConnectionWindow host={peer || "Windows 호스트"}
+            steps={waitingForRestart ? bootSteps : connectionSteps} relay={connectionRelay}
+            rebooting={waitingForRestart || Boolean(bootTarget)} reconnecting={reconnecting && !waitingForRestart && !bootTarget}
+            conflict={conflict} choose={resolveConflict} cancel={cancelConnection}/>}
+          {exit && !waitingForRestart && <ConnectionExit kind={exit.kind} ended={exit.phase === "ended"}/>}
+          {!exit && connectionFailure && <ConnectionFailure host={connectionFailure.name} reason={connectionFailure.reason}
+            close={() => setConnectionFailure(undefined)}
+            retry={() => void connect(connectionFailure.target, connectionFailure.name)}/>}
+          {!exit && connectionHandoff && <ConnectionConfirmation handoff={connectionHandoff}/>}
+          {busy && !exit && firstVideo && <FloatingControl stage={stage} control={floatingButton} expanded={drawer} video={video} optical={!rotated && !desktopBlocked}
             toggle={() => {
               if (drawer) dismissMenu();
               else openSessionSettings();
@@ -1685,7 +1875,7 @@ function App({preview}: {preview?: SessionConstructor}) {
           {keyboardAllowed && <KeyboardLauncher trigger={keyboardButton} video={video} optical={!rotated}
             hidden={drawer} choosing={choosingKeyboard} state={keyboardPanel}
             onToggle={toggleVirtualKeyboard} onChoose={showVirtualKeyboard} onDismiss={() => setChoosingKeyboard(false)}/>}
-          {busy && firstVideo && <VirtualKeyboard stage={stage} korean={imeKorean} capsLock={capsLock}
+          {busy && !exit && firstVideo && <VirtualKeyboard stage={stage} trigger={keyboardButton} korean={imeKorean} capsLock={capsLock}
             state={keyboardAllowed ? keyboardPanel : { ...keyboardPanel, open: false }}
             onKey={sendVirtualKey} onClose={hideVirtualKeyboard}/>}
           {(drawer || closingTools) && <DockControlAccent.Provider value={dockAccent}>
@@ -1706,8 +1896,8 @@ function App({preview}: {preview?: SessionConstructor}) {
                 </filter>
               </defs>
             </svg>
-            <header className="drawerTitle" data-glass-host="" data-power={Boolean(power)}>
-              <Lens backdrop=".stage" video={video} disabled={!drawer || !firstVideo || rotated || desktopBlocked} optics={headerOptics}/>
+            <header className="drawerTitle" data-panel-content="" data-glass-host="" data-power={Boolean(power)}>
+              <Lens backdrop=".stage" video={video} disabled={!firstVideo || rotated || desktopBlocked} optics={headerOptics}/>
               <div className="dockHeaderIntro" inert={Boolean(power)}>
                 <div className="dockIdentity"><Icon name="computer" size={20}/><h2>{peer || "원격 제어"}</h2>
                   {connected && <span className="dockConnected" aria-hidden="true"/>}
@@ -1726,42 +1916,42 @@ function App({preview}: {preview?: SessionConstructor}) {
               </div>
               <div className="dockHeaderActions" inert={Boolean(power)}>
                 <div className="dockMediaActions">
-                  <button type="button" className="deskIcon dockTheme" aria-label="화면 테마 전환" title="화면 테마 전환"
+                  <GlassControlButton type="button" className="deskIcon dockTheme" aria-label="화면 테마 전환" title="화면 테마 전환"
                     onClick={() => setTheme(getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark")}>
                     <Icon name="moon" size={17}/><Icon name="sun" size={17}/>
-                  </button>
-                  {document.fullscreenEnabled && <button type="button" className="deskIcon" aria-label="전체 화면" title="전체 화면"
+                  </GlassControlButton>
+                  {document.fullscreenEnabled && <GlassControlButton type="button" className="deskIcon" aria-label="전체 화면" title="전체 화면"
                     onClick={() => {
                       const request = document.fullscreenElement ? document.exitFullscreen() : stage.current?.requestFullscreen();
                       void request?.catch(() => setNotice("전체 화면을 전환할 수 없습니다."));
-                    }}><Icon name="expand" size={17}/></button>}
-                  <button type="button" className="deskIcon" aria-label="화면 회전" aria-pressed={rotated}
+                    }}><Icon name="expand" size={17}/></GlassControlButton>}
+                  <GlassControlButton type="button" className="deskIcon" aria-label="화면 회전" aria-pressed={rotated}
                     title={rotated ? "화면 회전 해제" : "화면 회전"} onClick={() => { release(); rotate(!rotated); }}>
                     <Icon name={rotated ? "restoreScreen" : "rotateScreen"} size={18}/>
-                  </button>
-                  <button type="button" className="deskIcon" aria-label="원격 오디오" aria-pressed={audible}
+                  </GlassControlButton>
+                  <GlassControlButton type="button" className="deskIcon" aria-label="원격 오디오" aria-pressed={audible}
                     title={audible ? "원격 오디오 끄기" : "원격 오디오 켜기"} onClick={() => {
                       if (session.current?.sound(!audible)) { setAudible(!audible); setNotice(""); }
                       else setNotice("오디오 채널이 준비되지 않았습니다.");
-                    }}><Icon name={audible ? "speaker" : "speakerOff"} size={18}/></button>
+                    }}><Icon name={audible ? "speaker" : "speakerOff"} size={18}/></GlassControlButton>
                 </div>
                 <div className="dockConnectionActions">
                   {(Object.keys(powerActions) as Array<keyof typeof powerActions>).map(action => {
                     const {verb, icon} = powerActions[action];
                     const label = `호스트 ${verb}`;
-                    return <button key={action} type="button" className={`deskIcon ${action === "shutdown" ? "dockShutdown" : "dockRestart"}`}
+                    return <GlassControlButton key={action} type="button" className={`deskIcon ${action === "shutdown" ? "dockShutdown" : "dockRestart"}`}
                       aria-label={label} title={label} disabled={powerDisabled} onClick={event => {
                         powerTrigger.current = event.currentTarget;
                         setPowerAction(action);
-                      }}><Icon name={icon} size={17}/></button>;
+                      }}><Icon name={icon} size={17}/></GlassControlButton>;
                   })}
-                  {session.current && firstVideo && <button type="button" className="deskIcon dockDisconnect" aria-label="연결 종료" title="연결 종료" onClick={() => session.current?.close("연결 종료")}><Icon name="unlink" size={17}/></button>}
-                  <button className="deskIcon dockClose" ref={closeMenu} aria-label="닫기" title="닫기" onClick={dismissMenu}><Icon name="close" size={18}/></button>
+                  {session.current && firstVideo && <GlassControlButton type="button" className="deskIcon dockDisconnect" aria-label="연결 종료" title="연결 종료" onClick={() => session.current?.close("연결 종료")}><Icon name="unlink" size={17}/></GlassControlButton>}
+                  <GlassControlButton className="deskIcon dockClose" ref={closeMenu} aria-label="닫기" title="닫기" onClick={dismissMenu}><Icon name="close" size={18}/></GlassControlButton>
                 </div>
               </div>
               {power && <div className="dockPowerPrompt" role="dialog" aria-labelledby="dock-power-title">
                 <h2 id="dock-power-title" title={peer}>PC를 {power.verb}할까요?</h2>
-                <button className="deskIcon dockPowerCancel" type="button" ref={cancelPower} aria-label="전원 확인 닫기" title="취소" onClick={cancelPowerPrompt}><Icon name="close" size={18}/></button>
+                <GlassControlButton className="deskIcon dockPowerCancel" type="button" ref={cancelPower} aria-label="전원 확인 닫기" title="취소" onClick={cancelPowerPrompt}><Icon name="close" size={18}/></GlassControlButton>
                 <div className="dockPowerTrack" onPointerDownCapture={event => {
                   if (event.isPrimary && event.button === 0 && !pendingPower.current)
                     powerGesture.current = {id: event.pointerId};
@@ -1783,8 +1973,8 @@ function App({preview}: {preview?: SessionConstructor}) {
                 </div>}
               </div>}
             </header>
-            <div className="toolNav dockNav"><Segments label="세션 도구" value={toolPage} options={sessionTabs} change={pages.select}/></div>
-            <div className="toolBody dockBody" ref={pages.body} onScroll={({currentTarget}) => {
+            <div className="toolNav dockNav" data-panel-content=""><Segments label="세션 도구" value={toolPage} options={sessionTabs} change={pages.select}/></div>
+            <div className="toolBody dockBody" data-panel-content="" ref={pages.body} onScroll={({currentTarget}) => {
               currentTarget.toggleAttribute("data-scrolled", currentTarget.scrollTop > 1);
             }}><div className="dockPages">
             {pages.shows("display") && <div key="display" {...pages.pageProps("display")}>
@@ -1795,7 +1985,7 @@ function App({preview}: {preview?: SessionConstructor}) {
                   const {width, height, fps} = settings({...options, resolution:"auto"}, video.current ?? undefined);
                   return {width, height, fps};
                 }}/>}
-              <Segments label="화면 설정" value={displayMode} options={[["device","이 기기"],["host","호스트 기기"],["custom","직접 설정"]]} change={mode => {
+              <Segments label="화면 설정" value={displayMode} options={[["device","이 기기","client"],["host","호스트 기기","computer"],["custom","직접 설정","settings"]]} change={mode => {
                 release();
                 if (displayMode === "custom" || !customDisplay.current) customDisplay.current = {view:viewSize, zoom, resolution:options.resolution};
                 setDisplayMode(mode);
@@ -1828,18 +2018,18 @@ function App({preview}: {preview?: SessionConstructor}) {
                   onChange={(e) => clipboard.setText(e.target.value)}
                 />
                 <div className="shortcutRow dockClipboardActions">
-                  <button type="button" aria-label="Windows에서 가져오기" title="Windows에서 가져오기"
+                  <GlassControlButton type="button" aria-label="Windows에서 가져오기" title="Windows에서 가져오기"
                     disabled={clipboard.working} onClick={() => void clipboard.transfer("from-host")}>
                     <Icon name="windows"/><Icon name="arrowRight" size={16}/><Icon name="client"/>
-                  </button>
-                  {clipboard.canReadDevice && <button type="button" aria-label="이 기기 클립보드 보내기" title="이 기기 클립보드 보내기"
+                  </GlassControlButton>
+                  {clipboard.canReadDevice && <GlassControlButton type="button" aria-label="이 기기 클립보드 보내기" title="이 기기 클립보드 보내기"
                     disabled={clipboard.working} onClick={() => void clipboard.transfer("device-to-host")}>
                     <Icon name="windows"/><Icon name="arrowLeft" size={16}/><Icon name="client"/>
-                  </button>}
-                  <button type="button" aria-label="Windows로 보내기" title="입력한 텍스트를 Windows로 보내기"
+                  </GlassControlButton>}
+                  <GlassControlButton type="button" aria-label="Windows로 보내기" title="입력한 텍스트를 Windows로 보내기"
                     disabled={clipboard.working || !clipboard.text} onClick={() => void clipboard.transfer("to-host")}>
                     <Icon name="windows"/><Icon name="arrowLeft" size={16}/><Icon name="logs"/>
-                  </button>
+                  </GlassControlButton>
                 </div>
               </DockDetails>}
               {clipboard.status && <small role="status">{clipboard.status}</small>}
@@ -1907,10 +2097,10 @@ function App({preview}: {preview?: SessionConstructor}) {
                 </DockDetails>
               </div>}
             </div></div>
-            {notice && <footer className="drawerFooter"><p role="alert">{notice}</p></footer>}
+            {notice && <footer className="drawerFooter" data-panel-content=""><p role="alert">{notice}</p></footer>}
           </aside></DockControlAccent.Provider>}
         </section>
-        <p role="status" hidden={!busy} className="srOnly">
+        <p role="status" hidden={!busy || showConnection || Boolean(exit)} className="srOnly">
           {message}
         </p>
     </>
@@ -1919,8 +2109,12 @@ function App({preview}: {preview?: SessionConstructor}) {
 const root = createRoot(document.getElementById("root")!);
 if (import.meta.env.DEV && location.pathname === "/keyboard-preview") {
   void import("./keyboard-preview").then(({KeyboardPreview}) => root.render(<KeyboardPreview/>));
-} else if (import.meta.env.DEV && location.pathname === "/session-preview") {
-  void import("./session-preview").then(({PreviewSession}) => root.render(<App preview={PreviewSession}/>));
+} else if (import.meta.env.DEV && ["/session-preview", "/connection-preview"].includes(location.pathname)) {
+  void import("./session-preview").then(({PreviewSession}) =>
+    root.render(<App preview={PreviewSession} connectionPreview={location.pathname === "/connection-preview"}/>));
+} else if (import.meta.env.DEV && location.pathname === "/dashboard-preview") {
+  void Promise.all([import("./session-preview"), import("./dashboard-preview")]).then(([{PreviewSession}, {previewAccount}]) =>
+    root.render(<App preview={PreviewSession} previewAccount={previewAccount}/>));
 } else {
   const params = new URLSearchParams(location.hash.slice(1));
   if (params.has("manage") && !onlineApp) {

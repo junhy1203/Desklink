@@ -1,7 +1,9 @@
+import { DeviceBusy } from "./cloud";
 import type { Metrics, ViewerSession } from "./session";
 
 const width = 1280;
 const fps = 24;
+let startingUntil = 0;
 const previewReadings = [[24, 8.4, 12], [23.8, 8.9, 12.4], [24.1, 9.1, 11.8], [24.3, 8.7, 10.7]];
 const monitors = [
   { id: "preview-primary", number: 1, primary: true, virtual: true },
@@ -16,15 +18,58 @@ export class PreviewSession implements ViewerSession {
   private resizeObserver?: ResizeObserver;
   private selected = monitors[0].id;
   private outputs = monitors.slice(0, 1);
+  private finishWaiting?: () => void;
+  private powerTimer?: number;
 
   constructor(private video: HTMLVideoElement, private status: (message: string) => void,
     private end: (reason: string) => void, private stats: (metrics: Metrics) => void,
     _soundFailed: () => void, private switchState: (action: string, enabled: boolean) => void,
     private touchStatus: (message: string) => void) {}
 
+  private wait(message: string, ms: number) {
+    this.status(message);
+    return new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.finishWaiting = undefined;
+        resolve();
+      };
+      const timer = window.setTimeout(finish, ms);
+      this.finishWaiting = finish;
+    });
+  }
+
   async start(...args: Parameters<ViewerSession["start"]>) {
-    this.status("테스트 PC 연결 중");
-    await new Promise(resolve => window.setTimeout(resolve, 550));
+    const [scenario, , chooseConflict, onViewOnly] = args;
+    const restarting = startingUntil > 0;
+    if (restarting && performance.now() < startingUntil) throw Error("테스트 PC가 시작 중입니다.");
+    startingUntil = 0;
+    if (scenario === "preview") {
+      await this.wait("테스트 PC 연결 중", 550);
+    } else {
+      await this.wait("인증 및 연결 설정 확인 중", 850);
+      if (this.closed) return;
+      if (!restarting && (scenario === "conflict" || scenario === "conflict-view")) {
+        const busy = new DeviceBusy("preview-existing", true, scenario === "conflict");
+        const choice = await chooseConflict(busy);
+        if (this.closed) return;
+        if (choice === "cancel") throw busy;
+        if (choice === "view") onViewOnly();
+      }
+      await this.wait("호스트 응답 대기 중", 1250);
+      if (this.closed) return;
+      if (scenario === "failure") {
+        this.close("호스트가 응답하지 않았습니다.");
+        return;
+      }
+      if (scenario === "approval") {
+        await this.wait("호스트 승인 대기 · PC에서 연결을 허용하세요.", 4400);
+        if (this.closed) return;
+      }
+      await this.wait("호스트 응답 수신 · 네트워크 연결 중", 1250);
+      if (this.closed) return;
+      await this.wait("연결됨", 950);
+    }
     if (this.closed) return;
 
     const canvas = document.createElement("canvas");
@@ -87,6 +132,8 @@ export class PreviewSession implements ViewerSession {
   close(reason: string) {
     if (this.closed) return;
     this.closed = true;
+    this.finishWaiting?.();
+    clearTimeout(this.powerTimer);
     clearInterval(this.frames);
     clearInterval(this.metricsTimer);
     this.resizeObserver?.disconnect();
@@ -115,7 +162,15 @@ export class PreviewSession implements ViewerSession {
   sound() { return true; }
   recoverVideo() { return false; }
   configure() { return true; }
-  send(): true { return true; }
+  send(op: number, command?: number): true {
+    if (op === 11 && (command === 1 || command === 2)) {
+      this.powerTimer = window.setTimeout(() => {
+        if (command === 1) startingUntil = performance.now() + 9000;
+        this.close("테스트 PC와의 연결이 종료되었습니다.");
+      }, 1000);
+    }
+    return true;
+  }
   moveGameMouse() {}
   scroll() {}
   videoPresented() {}

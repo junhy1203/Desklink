@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { GlassControlButton } from "./glass-control-button";
 import { Icon } from "./design";
 import type { Session } from "./session";
 
@@ -53,17 +54,17 @@ export function DisplayPanel({ session, viewOnly, allowHostChanges, active, disp
           : output !== removable ? "현재 호스트는 여러 보조 가상 모니터 중 하나를 지정해 제거할 수 없습니다."
           : !canManage ? "호스트의 모니터 관리 권한을 확인하세요." : `${label} 제거`;
         return <div className="dockMonitor" key={output.id}>
-          <button type="button" className="dockMonitorSelect" aria-pressed={selected} disabled={pending}
-            onClick={() => void request("select-output", output.id)}><strong>{label}</strong>{selected && <Icon name="check" size={15}/>}</button>
-          {output !== required && <button type="button" className="dockMonitorRemove" aria-label={`${label} 제거`}
+          <GlassControlButton type="button" className="dockMonitorSelect" aria-pressed={selected} disabled={pending}
+            onClick={() => void request("select-output", output.id)}><strong>{label}</strong>{selected && <Icon name="check" size={15}/>}</GlassControlButton>
+          {output !== required && <GlassControlButton type="button" className="dockMonitorRemove" aria-label={`${label} 제거`}
             title={removeHint} disabled={!canManage || output !== removable}
-            onClick={() => void request("virtual-count", String(virtuals.length - 1))}><Icon name="close" size={13}/></button>}
+            onClick={() => void request("virtual-count", String(virtuals.length - 1))}><Icon name="close" size={13}/></GlassControlButton>}
         </div>;
       })}
-      {state?.driver && <button type="button" className="dockMonitorAdd" aria-label="가상 모니터 추가" title="가상 모니터 추가"
+      {state?.driver && <GlassControlButton type="button" className="dockMonitorAdd" aria-label="가상 모니터 추가" title="가상 모니터 추가"
         disabled={!canManage || virtuals.length >= Math.min(state.capacity,8)} onClick={() => state.autoFit
           ? void request("add-output", JSON.stringify(displayFit()))
-          : void request("virtual-count", String(virtuals.length + 1))}><Icon name="plus" size={18}/></button>}
+          : void request("virtual-count", String(virtuals.length + 1))}><Icon name="plus" size={18}/></GlassControlButton>}
     </div>
     {pending && !state && <small role="status">호스트 디스플레이 확인 중…</small>}
     {error && <p role="alert">{error}</p>}

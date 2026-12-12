@@ -29,14 +29,12 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.net.URI;
 import java.util.Collections;
 import org.json.JSONObject;
 
 public final class ViewerActivity extends Activity {
-    private static final String SERVICE = "https://desk.junhyuk.site";
-    private static final String APP_PATH = "/app-android/";
+    private static final Uri HOME = Uri.parse("https://desk.junhyuk.site/");
     private static final String URL_TOKEN = "[A-Za-z0-9_-]{43}";
     private static final int DARK = Color.rgb(11, 15, 23);
     private static final int LIGHT = Color.rgb(245, 247, 251);
@@ -122,7 +120,7 @@ public final class ViewerActivity extends Activity {
 
     private void showDashboard(String message) {
         pendingState = null;
-        open(Uri.parse(SERVICE + APP_PATH), true, message);
+        open(HOME, true, message);
     }
 
     private static boolean sameOrigin(Uri one, Uri two) {
@@ -130,8 +128,8 @@ public final class ViewerActivity extends Activity {
             one.getEncodedAuthority().equalsIgnoreCase(two.getEncodedAuthority());
     }
 
-    private static boolean allowedPage(Uri origin, boolean home, Uri url) {
-        return sameOrigin(origin, url) && (home ? APP_PATH : "/").equals(url.getEncodedPath());
+    private static boolean allowedPage(Uri origin, Uri url) {
+        return sameOrigin(origin, url) && "/".equals(url.getEncodedPath());
     }
 
     private void direct(String address) {
@@ -152,37 +150,10 @@ public final class ViewerActivity extends Activity {
             return;
         }
         Uri origin = Uri.parse(url.resolve("/").toString());
-        if (sameOrigin(Uri.parse(SERVICE), origin)) return;
+        if (sameOrigin(HOME, origin)) return;
         pendingState = null;
         getPreferences(MODE_PRIVATE).edit().putString("host", origin.toString()).apply();
         open(origin, false, "");
-    }
-
-    private WebResourceResponse bundledResource(Uri uri) {
-        String path = uri.getEncodedPath();
-        if (path == null) return null;
-        String file;
-        String mime;
-        if (APP_PATH.equals(path)) {
-            file = "index.html";
-            mime = "text/html";
-        } else if (path.matches("/app-android/assets/[A-Za-z0-9_.-]+\\.(?:js|css|svg|webp|woff2)")) {
-            file = path.substring(APP_PATH.length());
-            if (file.endsWith(".webp")) mime = "image/webp";
-            else if (file.endsWith(".woff2")) mime = "font/woff2";
-            else if (file.endsWith(".svg")) mime = "image/svg+xml";
-            else mime = file.endsWith(".css") ? "text/css" : "text/javascript";
-        } else {
-            return null;
-        }
-        try {
-            return new WebResourceResponse(mime, file.endsWith(".woff2") ? null : "UTF-8", 200, "OK", Collections.singletonMap(
-                "Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; " +
-                    "img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'"),
-                getAssets().open("web/" + file));
-        } catch (IOException error) {
-            return new WebResourceResponse(mime, "UTF-8", 404, "Not found", null, null);
-        }
     }
 
     private void open(Uri origin, boolean home, String message) {
@@ -287,7 +258,7 @@ public final class ViewerActivity extends Activity {
 
             private boolean trusted(WebView view) {
                 String location = view.getUrl();
-                return viewer == view && committed && location != null && allowedPage(origin, home, Uri.parse(location));
+                return viewer == view && committed && location != null && allowedPage(origin, Uri.parse(location));
             }
 
             private void connectClipboard(WebView view, String nonce) {
@@ -317,7 +288,7 @@ public final class ViewerActivity extends Activity {
 
             private void blockUnexpectedPage(WebView view, String url) {
                 committed = false;
-                if (viewer != view || allowedPage(origin, home, Uri.parse(url))) return;
+                if (viewer != view || allowedPage(origin, Uri.parse(url))) return;
                 view.stopLoading();
                 view.post(() -> {
                     if (viewer == view) showDashboard("허용된 호스트 주소를 벗어난 페이지 이동을 차단했습니다.");
@@ -327,12 +298,10 @@ public final class ViewerActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
                 if (request.isForMainFrame() &&
-                    (!"GET".equals(request.getMethod()) || !allowedPage(origin, home, url))) {
+                    (!"GET".equals(request.getMethod()) || !allowedPage(origin, url))) {
                     return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
                         Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
                 }
-                if (home && sameOrigin(origin, url) && "GET".equals(request.getMethod()))
-                    return bundledResource(url);
                 return null;
             }
 
@@ -381,7 +350,7 @@ public final class ViewerActivity extends Activity {
                     return true;
                 }
                 if (sameOrigin(origin, uri)) {
-                    return !allowedPage(origin, home, uri);
+                    return !allowedPage(origin, uri);
                 }
                 if (trusted(view) && request.hasGesture() && "https".equals(uri.getScheme())) openBrowser(uri);
                 return true;
@@ -398,12 +367,12 @@ public final class ViewerActivity extends Activity {
             }
 
             @Override public void onPageCommitVisible(WebView view, String url) {
-                if (allowedPage(origin, home, Uri.parse(url))) committed = true;
+                if (allowedPage(origin, Uri.parse(url))) committed = true;
                 else blockUnexpectedPage(view, url);
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (!trusted(view) || !allowedPage(origin, home, Uri.parse(url))) return;
+                if (!trusted(view) || !allowedPage(origin, Uri.parse(url))) return;
                 pushSystemTheme();
                 view.evaluateJavascript("document.documentElement.dataset.theme", value -> {
                     if (!trusted(view)) return;
@@ -501,7 +470,8 @@ public final class ViewerActivity extends Activity {
         String state = uri.getQueryParameter("state");
         if (!pendingState.equals(state) || code == null || !code.matches(URL_TOKEN)) return;
         pendingState = null;
-        viewer.loadUrl(SERVICE + APP_PATH + "?code=" + code + "&state=" + state);
+        viewer.loadUrl(HOME.buildUpon().appendQueryParameter("code", code)
+            .appendQueryParameter("state", state).build().toString());
     }
 
     private void leaveFullscreen() {

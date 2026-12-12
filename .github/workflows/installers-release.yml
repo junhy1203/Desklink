@@ -85,7 +85,7 @@ jobs:
             Remove-Item Env:DESKLINK_ANDROID_KEYSTORE_BASE64
             $alias = $env:DESKLINK_ANDROID_KEY_ALIAS
             if (!$alias) { $alias = 'desklink' }
-            ./clients/android/build.ps1 -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME_17_X64 -WebDist clients/web/dist `
+            ./clients/android/build.ps1 -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME_17_X64 `
               -SigningKey $keystore -KeyAlias $alias -VersionCode $env:DESKLINK_ANDROID_VERSION_CODE -VersionName $env:DESKLINK_VERSION
           } finally {
             if (Test-Path -LiteralPath $keystore) { Remove-Item -LiteralPath $keystore }

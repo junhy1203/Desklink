@@ -65,8 +65,7 @@ export function FloatingControl({ stage, control, expanded, toggle, video, optic
     const gesture = drag.current, screen = stage.current;
     if (!gesture || gesture.id !== event.pointerId || !screen) return;
     drag.current = null;
-    const touchTap = event.pointerType !== "mouse" && !gesture.moved && !canceled;
-    suppress.current = gesture.moved || canceled || touchTap;
+    suppress.current = gesture.moved || canceled;
     if (gesture.moved && !canceled) {
       const rect = screen.getBoundingClientRect();
       dock.current = {
@@ -80,16 +79,18 @@ export function FloatingControl({ stage, control, expanded, toggle, video, optic
     screen.dataset.dock = dock.current.edge;
     screen.style.setProperty("--anchor-y", (dock.current.height * 100) + "%");
     event.stopPropagation();
-    if (touchTap) toggle();
   }
 
   return <button ref={control} type="button" className="menuBall"
     aria-label="세션 설정" aria-controls="session-tools" aria-expanded={expanded} aria-keyshortcuts="F8"
     onPointerDown={start} onPointerMove={move}
     onPointerUp={event => end(event, false)} onLostPointerCapture={event => end(event, true)}
+    onKeyDown={event => {
+      if (event.key === "Enter" || event.key === " ") suppress.current = false;
+    }}
     onClick={event => {
       event.stopPropagation();
-      if (event.detail === 0 || !suppress.current) toggle();
+      if (!suppress.current) toggle();
       suppress.current = false;
     }}>
     <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" video={video} disabled={expanded || !optical}/>

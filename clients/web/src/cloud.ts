@@ -4,8 +4,7 @@ const remotePath = location.origin === "https://word.junhyuk.site" &&
 export const iPadApp = navigator.userAgent.includes("DesklinkiPad/");
 export const iPadViewer = iPadApp || navigator.platform === "iPad" ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const androidApp = deskOrigin && location.pathname.startsWith("/app-android/") &&
-  navigator.userAgent.includes("DesklinkAndroid/");
+const androidApp = deskOrigin && navigator.userAgent.includes("DesklinkAndroid/");
 const deskNativeOAuth = navigator.userAgent.includes("DesklinkOAuth/2");
 export const onlineApp = deskOrigin || !!remotePath || location.pathname.startsWith("/desklink/");
 export const service = remotePath ? remotePath + "/" : "https://desk.junhyuk.site/";
@@ -124,6 +123,16 @@ export async function login(switchAccount = false) {
     window.addEventListener("message", receive);
   });
 }
+export async function logout() {
+  const response = await fetch(deskOrigin ? "/api/desk-auth/logout" : remotePath + "/api/auth/logout", {
+    method: "POST",
+    headers: {"X-MultiServer-CSRF": csrf},
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw Error("로그아웃을 완료하지 못했습니다.");
+  csrf = "";
+}
+
 export class SignalingUnavailable extends Error {
   constructor(message: string, readonly retryAfterMs: number) { super(message); }
 }

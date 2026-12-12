@@ -1,21 +1,25 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
-import { Icon, Logo } from "./design";
-import { Lens } from "./glass";
+import { Icon } from "./design";
+import { GlassLayer, type GlassOptics } from "./components/liquid-glass/glass-layer";
+import { GlassTabs } from "./components/liquid-glass/glass-tabs";
 
 type Mark = ComponentProps<typeof Icon>["name"];
+const dockOptics: GlassOptics = {
+  bendMode: "bezel", bendDepth: .42, refraction: 1.8, rimShine: .74, cursorLight: false,
+  dark: { tint: .36 },
+};
 
-export function AppBar<T extends string>({ pages, current, choose, account, label }: {
+export function ViewerDock<T extends string>({ pages, current, choose, account, label }: {
   pages: readonly (readonly [T, string, Mark])[]; current: T; choose: (page:T) => void; account?: ReactNode; label: string;
 }) {
-  return <header className="appBar">
-    <div className="wordmark"><Logo size={33}/><span>Desklink</span></div>
-    <nav className="appRoutes" aria-label={label}>
-      {pages.map(([id, name, icon]) => <button key={id} type="button" aria-current={id === current ? "page" : undefined}
-        onClick={() => choose(id)}>{id === current && <i className="routeMaterial" aria-hidden="true" data-glass-host=""><Lens backdrop=".appBar"/></i>}
-        <Icon name={icon} size={17}/><span>{name}</span></button>)}
+  return <div className="viewerDockGroup">
+    <nav className="viewerDock" aria-label={label} data-glass-host="">
+      <GlassLayer material="clear" backdrop=".viewerHome" tint={0.46} blur={3} swell={false} optics={dockOptics}/>
+      <GlassTabs className="viewerDockTabs" aria-label="화면" size="lg" value={current} onValueChange={choose}
+        options={pages.map(([value, label, icon]) => ({value, label, icon: <Icon name={icon} size={24}/> }))}/>
     </nav>
-    <div className="accountSlot">{account}</div>
-  </header>;
+    <div className="viewerDockAccount">{account}</div>
+  </div>;
 }
 
 export function SettingsBook({ groups }: { groups: readonly {

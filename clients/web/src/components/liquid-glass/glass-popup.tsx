@@ -111,7 +111,7 @@ function fitIn(g: { hx: number; hy: number; r: number }, ox: number, oy: number,
   return lo
 }
 
-const CSS = `
+export const GLASS_POPUP_CSS = `
 ${TEMPO_CSS}
 ${[...RIDE, '--glass-list-lit'].map((name) => `@property ${name}{syntax:'*';inherits:false}`).join('\n')}
 [data-glass-popup]{isolation:isolate;overflow:visible!important;background:transparent}
@@ -1626,9 +1626,6 @@ export function GlassPopupAnchor({ popup }: { popup: GlassPopup }) {
   return (
     <>
       <GlassStyles />
-      <style href="liquid-glass-popup" precedence="default">
-        {CSS}
-      </style>
       <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
     </>
   )

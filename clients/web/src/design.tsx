@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
-import { Segments } from "./dock-ui";
+import { GlassLayer } from "./components/liquid-glass/glass-layer";
+import { GlassTabs, type GlassTabOption } from "./components/liquid-glass/glass-tabs";
+import appIcon from "./app-icon.png";
 
 const paths = {
   expand: "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
@@ -9,6 +11,7 @@ const paths = {
   speaker: "M3 9h4l5-4v14l-5-4H3z M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11",
   speakerOff: "M3 9h4l5-4v14l-5-4H3z m13 1 5 5m0-5-5 5",
   computer: "M3 4h18v13H3z M8 21h8 M12 17v4",
+  person: "M20 21v-1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v1 M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
   windows: "M3 5l18-2v18L3 19z M11 4v16 M3 12h18",
   client: "M5 4h14v12H5z M5 16l-2 4h18l-2-4",
   arrowRight: "M4 12h15m-5-5 5 5-5 5",
@@ -46,6 +49,9 @@ const paths = {
   moon: "M20.8 14a9 9 0 1 1-10.7-10.8A7 7 0 0 0 20.8 14z",
   sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19",
   pointer: "m5 3 15 9-7 1-3 7z",
+  touch: "M7 13V6a2 2 0 0 1 4 0v5l1-.6a2 2 0 0 1 2 .1l4 2a2 2 0 0 1 1 2V17a5 5 0 0 1-5 5h-3a4 4 0 0 1-3-1.5l-4-5a2 2 0 0 1 3-2.5z",
+  gamepad: "M7 7h10a4 4 0 0 1 4 3.5l1 4a3 3 0 0 1-5 2.5l-2-2H9l-2 2a3 3 0 0 1-5-2.5l1-4A4 4 0 0 1 7 7z M8 9v5m-2.5-2.5h5m5 0h.01m3-1.5h.01",
+  eye: "M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12zm10-2.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
   minus: "M5 12h14",
 } as const;
 
@@ -63,6 +69,10 @@ export function Logo({ size = 36 }: { size?: number }) {
     <path d="M15 16.5 22 10h6m-5 0h5v5" stroke="var(--logo-cut, var(--background))" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"/>
     <path d="M8 31h12" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/>
   </svg>;
+}
+
+export function AppIcon({ size }: { size: number }) {
+  return <img className="deskAppIcon" src={appIcon} width={size} height={size} alt=""/>;
 }
 
 export type Theme = "dark" | "light" | "system";
@@ -103,5 +113,14 @@ export function useTheme(defaultTheme: Theme = "system") {
 }
 
 export function ThemeSetting({ theme, change }: { theme: Theme; change: (theme: Theme) => void }) {
-  return <Segments label="화면 테마" value={theme} options={[["system","시스템"],["light","라이트"],["dark","다크"]]} change={change}/>;
+  const themes: readonly GlassTabOption<Theme>[] = [
+    { value: "system", label: "시스템" }, { value: "light", label: "라이트" }, { value: "dark", label: "다크" },
+  ];
+  return <fieldset className="dockChoice viewerTheme">
+    <legend>화면 테마</legend>
+    <div className="viewerThemeTrack" data-glass-host="">
+      <GlassLayer material="tinted" swell={false}/>
+      <GlassTabs className="viewerThemeTabs" aria-label="화면 테마" size="lg" value={theme} options={themes} onValueChange={change}/>
+    </div>
+  </fieldset>;
 }

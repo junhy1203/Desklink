@@ -2,6 +2,7 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./components/liquid-glass/glass-layer.tsx";
+@source "./components/liquid-glass/glass-button.tsx";
 @source "./components/liquid-glass/glass-tabs.tsx";
 @source "./components/liquid-glass/glass-lens.tsx";
 @source "./components/liquid-glass/glass-popover.tsx";
@@ -9,3 +10,18 @@
 @source "./components/liquid-glass/glass-slide-to-confirm.tsx";
 @source "./components/liquid-glass/controls";
 @custom-variant dark (&:where([data-appearance="dark"], [data-appearance="dark"] *));
+
+:root {
+  --desk-glass-highlight: #36434d;
+  --glass-tint: #323e48;
+}
+:root[data-appearance="light"] {
+  --desk-glass-highlight: #dceaf2;
+  --glass-tint: #e8f1f6;
+}
+
+button.glassControlButton, a.glassControlButton {
+  border-radius: 999px;
+  background-color: var(--glass-tint);
+}
+.glassControlButton:focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 2px; }

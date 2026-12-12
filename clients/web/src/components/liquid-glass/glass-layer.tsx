@@ -452,13 +452,9 @@ export function followGlass(root: Element) {
   })
 }
 
-/** Injects GLASS_CSS once (React 19 hoists and dedupes `<style href precedence>`). */
+/** Desklink includes GLASS_CSS in its external stylesheet for production CSP. */
 export function GlassStyles() {
-  return (
-    <style href="liquid-glass" precedence="default">
-      {GLASS_CSS}
-    </style>
-  )
+  return null
 }
 
 export function GlassLayer({

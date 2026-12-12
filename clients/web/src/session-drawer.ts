@@ -1,77 +1,124 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-export const sessionTabs = [["display", "출력"], ["control", "입력"], ["network", "연결"]] as const;
+export const sessionTabs = [["display", "출력", "computer"], ["control", "입력", "keyboard"], ["network", "연결", "link"]] as const;
 type ToolPage = typeof sessionTabs[number][0];
 export const sessionEase = "ease-in-out";
 const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function useDrawerMotion(open: boolean, closing: boolean, button: RefObject<HTMLButtonElement | null>,
+export function useAnchoredPanelMotion(open: boolean, closing: boolean, button: RefObject<HTMLButtonElement | null>,
   setClosing: (closing: boolean) => void) {
   const drawer = useRef<HTMLElement>(null);
   const motion = useRef<Animation | null>(null);
+  const sizing = useRef<ResizeObserver | null>(null);
+  const lastAnchor = useRef<DOMRect>(null);
 
-  useLayoutEffect(() => () => motion.current?.cancel(), []);
+  useLayoutEffect(() => () => {
+    motion.current?.cancel();
+    sizing.current?.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const panel = drawer.current;
-    const lens = button.current?.firstElementChild;
+    const lens = button.current?.querySelector(".sessionLens")?.getBoundingClientRect();
+    if (lens && lens.width > 0 && lens.height > 0) lastAnchor.current = lens;
+    const collapseTo = lastAnchor.current;
     const stage = panel?.offsetParent;
-    if (!panel || !lens || !stage || reduceMotion()) {
+    if (!panel || !collapseTo || !stage || reduceMotion() || (!open && !closing)) {
       motion.current?.cancel();
       motion.current = null;
+      sizing.current?.disconnect();
+      panel?.removeAttribute("data-panel-morphing");
       if (closing) setClosing(false);
       return;
     }
 
-    const collapseTo = lens.getBoundingClientRect();
-    const origin = stage.getBoundingClientRect();
-    const insetX = (panel.offsetWidth - collapseTo.width) / 2;
-    const insetY = (panel.offsetHeight - collapseTo.height) / 2;
-    const x = collapseTo.left - origin.left - panel.offsetLeft - insetX;
-    const y = collapseTo.top - origin.top - panel.offsetTop - insetY;
-    // Reveal the drawer without scaling the controls that measure their resting geometry on mount.
-    const collapsed = {
-      transform: `translate(${x}px, ${y}px)`,
-      clipPath: `inset(${insetY}px ${insetX}px round ${Math.min(collapseTo.width, collapseTo.height) / 2}px)`,
-      opacity: .12,
+    const finish = (animation: Animation) => {
+      animation.onfinish = () => {
+        if (motion.current !== animation) return;
+        sizing.current?.disconnect();
+        if (open) {
+          motion.current = null;
+          animation.cancel();
+          panel.removeAttribute("data-panel-morphing");
+        } else {
+          setClosing(false);
+        }
+      };
     };
-    const expanded = { transform: "none", clipPath: "inset(-36px round 18px)", opacity: 1 };
-    const style = getComputedStyle(panel);
-    const start = motion.current
-      ? { transform: style.transform, clipPath: style.clipPath, opacity: style.opacity }
-      : open ? collapsed : expanded;
-    motion.current?.cancel();
-    const keyframes = open ? [
-      { ...start, easing: sessionEase },
-      { ...expanded, clipPath: "inset(0px round 18px)", offset: .8, easing: sessionEase },
-      expanded,
-    ] : [start, collapsed];
-    const animation = panel.animate(keyframes, { duration: open ? 410 : 270, easing: open ? "linear" : sessionEase, fill: "both" });
+
+    const rate = open ? -1 : 1.2;
+    const current = motion.current;
+    if (current?.playState === "running") {
+      finish(current);
+      current.updatePlaybackRate(rate);
+      return;
+    }
+    current?.cancel();
+    sizing.current?.disconnect();
+
+    const measure = () => {
+      const { left, top, width, height } = panel.getBoundingClientRect();
+      const cssTransform = getComputedStyle(panel).transform;
+      if (cssTransform === "none") return { left, top, width, height };
+      const transform = new DOMMatrixReadOnly(cssTransform);
+      return { left: left - transform.m41, top: top - transform.m42,
+        width: width / transform.a, height: height / transform.d };
+    };
+    function frames(box: ReturnType<typeof measure>, anchor: DOMRect): Keyframe[] {
+      const scale = Math.min(1, anchor.width / box.width, anchor.height / box.height);
+      const x = anchor.left + (anchor.width - box.width * scale) / 2 - box.left;
+      const y = anchor.top + (anchor.height - box.height * scale) / 2 - box.top;
+      return [
+        { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
+        { transform: `translate(${x}px, ${y}px) scale(${scale})`, opacity: 0 },
+      ];
+    }
+    // Keep layout, clipping, and backdrop painting out of the animation.
+    const duration = 290;
+    panel.setAttribute("data-panel-morphing", "");
+    let box = measure();
+    const animation = panel.animate(frames(box, collapseTo), {
+      duration, easing: "cubic-bezier(.55, 0, .76, .34)", fill: "both",
+    });
     motion.current = animation;
-    animation.onfinish = () => {
-      if (motion.current !== animation) return;
-      motion.current = null;
-      if (!open) setClosing(false);
-      else animation.cancel();
-    };
+    animation.playbackRate = rate;
+    if (open) {
+      animation.currentTime = duration;
+    }
+    sizing.current = new ResizeObserver(() => {
+      if (motion.current !== animation || !(animation.effect instanceof KeyframeEffect)) return;
+      const next = measure();
+      if (Math.abs(next.width - box.width) < .5 && Math.abs(next.height - box.height) < .5) return;
+      box = next;
+      animation.effect.setKeyframes(frames(box, collapseTo));
+    });
+    sizing.current.observe(panel);
+    finish(animation);
   }, [open, closing, button, setClosing]);
 
   return drawer;
 }
 
 export function useDrawerPages(open: boolean) {
-  const [page, setPage] = useState<ToolPage>("display");
-  const [slide, setSlide] = useState<{ from: ToolPage; direction: number; height: string; scroll: number }>();
+  return useSlidingPages<ToolPage>(open, "display", sessionTabs, "dockPage", "drawer");
+}
+
+export function useSlidingPages<Page extends string>(open: boolean, initial: Page, tabs: readonly (readonly [Page, ...unknown[]])[],
+  className: string, scrolling: "drawer" | "window") {
+  const [page, setPage] = useState(initial);
+  const [slide, setSlide] = useState<{ from: Page; direction: number; height: string; scroll: number }>();
   const body = useRef<HTMLDivElement>(null);
 
-  function select(next: ToolPage) {
+  function select(next: Page, animate = true) {
     if (next === page) return;
     const scroller = body.current;
-    if (open && scroller && !reduceMotion()) {
-      const index = (key: ToolPage) => sessionTabs.findIndex(([tab]) => tab === key);
-      setSlide({ from: page, direction: Math.sign(index(next) - index(page)), height: getComputedStyle(scroller).height, scroll: scroller.scrollTop });
+    if (animate && open && scroller && !reduceMotion()) {
+      const index = (key: Page) => tabs.findIndex(([tab]) => tab === key);
+      const scroll = scrolling === "window" ? window.scrollY : scroller.scrollTop;
+      setSlide({ from: page, direction: Math.sign(index(next) - index(page)), height: getComputedStyle(scroller).height, scroll });
     } else {
       setSlide(undefined);
-      scroller?.scrollTo(0, 0);
+      if (scrolling === "window") window.scrollTo(0, 0);
+      else scroller?.scrollTo(0, 0);
     }
     setPage(next);
   }
@@ -82,9 +129,10 @@ export function useDrawerPages(open: boolean) {
       if (!open && slide) setSlide(undefined);
       return;
     }
-    const incoming = scroller.querySelector<HTMLElement>(".dockPage:not([data-leaving])");
-    const outgoing = scroller.querySelector<HTMLElement>(".dockPage[data-leaving]");
-    scroller.scrollTop = 0;
+    const incoming = scroller.querySelector<HTMLElement>(`.${className}:not([data-leaving])`);
+    const outgoing = scroller.querySelector<HTMLElement>(`.${className}[data-leaving]`);
+    if (scrolling === "window") window.scrollTo(0, 0);
+    else scroller.scrollTop = 0;
     if (!incoming || !outgoing) {
       setSlide(undefined);
       return;
@@ -93,32 +141,36 @@ export function useDrawerPages(open: boolean) {
     const distance = slide.direction * 32;
     const enter = incoming.animate([{ transform: `translateX(${distance}%)`, opacity: 0 }, { transform: "none", opacity: 1 }], options);
     const leave = outgoing.animate([{ transform: "none", opacity: 1 }, { transform: `translateX(${-distance}%)`, opacity: 0 }], options);
-    const animateHeight = (from: string, duration: number) =>
-      scroller.animate([{ height: from }, { height: getComputedStyle(scroller).height }], { ...options, duration });
-    let resize = animateHeight(slide.height, options.duration);
-    let contentHeight = incoming.offsetHeight;
-    // A monitor query or a lazy control can change the incoming page while it slides in.
-    const observer = new ResizeObserver(() => {
-      if (incoming.offsetHeight === contentHeight) return;
-      contentHeight = incoming.offsetHeight;
-      const from = getComputedStyle(scroller).height;
-      resize.cancel();
-      resize = animateHeight(from, Math.max(0, options.duration - Number(enter.currentTime)));
-    });
-    observer.observe(incoming);
+    let resize: Animation | undefined;
+    let observer: ResizeObserver | undefined;
+    if (scrolling === "drawer") {
+      const animateHeight = (from: string, duration: number) =>
+        scroller.animate([{ height: from }, { height: getComputedStyle(scroller).height }], { ...options, duration });
+      resize = animateHeight(slide.height, options.duration);
+      let contentHeight = incoming.offsetHeight;
+      // A monitor query or a lazy control can change the incoming page while it slides in.
+      observer = new ResizeObserver(() => {
+        if (incoming.offsetHeight === contentHeight) return;
+        contentHeight = incoming.offsetHeight;
+        const from = getComputedStyle(scroller).height;
+        resize?.cancel();
+        resize = animateHeight(from, Math.max(0, options.duration - Number(enter.currentTime)));
+      });
+      observer.observe(incoming);
+    }
     enter.onfinish = () => setSlide(undefined);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       enter.cancel();
       leave.cancel();
-      resize.cancel();
+      resize?.cancel();
     };
-  }, [open, page, slide]);
+  }, [open, page, slide, className, scrolling]);
 
-  function pageProps(key: ToolPage) {
+  function pageProps(key: Page) {
     const leaving = slide?.from === key;
     return {
-      className: "dockPage",
+      className,
       "data-leaving": leaving || undefined,
       "aria-hidden": leaving || undefined,
       inert: leaving || undefined,
@@ -126,5 +178,5 @@ export function useDrawerPages(open: boolean) {
     };
   }
 
-  return { body, page, select, shows: (key: ToolPage) => key === page || key === slide?.from, pageProps };
+  return { body, page, select, shows: (key: Page) => key === page || key === slide?.from, pageProps };
 }
