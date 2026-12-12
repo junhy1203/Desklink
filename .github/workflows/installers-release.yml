@@ -15,10 +15,8 @@ concurrency:
 jobs:
   installers:
     if: github.repository == 'junhy1203/Desklink' && github.ref_type == 'tag'
-    runs-on: windows-2025-vs2026
+    runs-on: windows-2025
     timeout-minutes: 30
-    outputs:
-      android-signed: ${{ steps.android.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,7 +28,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: server/go.mod
+          go-version: '1.27.4'
           cache: false
       - name: Verify the release source and version
         shell: pwsh
@@ -57,7 +55,7 @@ jobs:
           npm run build
       - name: Build and test the Windows host
         run: |
-          cmake -S . -B build/native -G "Visual Studio 18 2026" -A x64
+          cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/native --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -70,20 +68,13 @@ jobs:
       - name: Package the Windows MSI
         run: ./infrastructure/package.ps1 -WebDestination build/release-site -HostExecutable build/DesklinkHost-release.exe -WindowsInstaller -Version $env:DESKLINK_VERSION
       - name: Build and verify the signed Android APK
-        id: android
         env:
           DESKLINK_ANDROID_KEYSTORE_BASE64: ${{ secrets.DESKLINK_ANDROID_KEYSTORE_BASE64 }}
           DESKLINK_ANDROID_STORE_PASSWORD: ${{ secrets.DESKLINK_ANDROID_STORE_PASSWORD }}
           DESKLINK_ANDROID_KEY_PASSWORD: ${{ secrets.DESKLINK_ANDROID_KEY_PASSWORD }}
           DESKLINK_ANDROID_KEY_ALIAS: ${{ vars.DESKLINK_ANDROID_KEY_ALIAS }}
         run: |
-          if (!$env:DESKLINK_ANDROID_KEYSTORE_BASE64 -and !$env:DESKLINK_ANDROID_STORE_PASSWORD -and !$env:DESKLINK_ANDROID_KEY_PASSWORD) {
-            Write-Host 'Android signing is configured for a local release. This run will stage the other platforms.'
-            return
-          }
-          if (!$env:DESKLINK_ANDROID_KEYSTORE_BASE64 -or !$env:DESKLINK_ANDROID_STORE_PASSWORD -or !$env:DESKLINK_ANDROID_KEY_PASSWORD) {
-            throw 'Configure all three Android signing secrets or leave them all unset for local signing.'
-          }
+          if (!$env:DESKLINK_ANDROID_KEYSTORE_BASE64) { throw 'Configure DESKLINK_ANDROID_KEYSTORE_BASE64 for release signing.' }
           if (!(Test-Path "$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat") -or !(Test-Path "$env:ANDROID_HOME/platforms/android-34/android.jar")) {
             & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'build-tools;36.0.0' 'platforms;android-34'
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -96,7 +87,6 @@ jobs:
             if (!$alias) { $alias = 'desklink' }
             ./clients/android/build.ps1 -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME_17_X64 `
               -SigningKey $keystore -KeyAlias $alias -VersionCode $env:DESKLINK_ANDROID_VERSION_CODE -VersionName $env:DESKLINK_VERSION
-            'signed=true' >> $env:GITHUB_OUTPUT
           } finally {
             if (Test-Path -LiteralPath $keystore) { Remove-Item -LiteralPath $keystore }
           }
@@ -105,9 +95,7 @@ jobs:
           New-Item -ItemType Directory build/release | Out-Null
           Copy-Item build/release-site/Desklink-Windows.msi build/release/
           Copy-Item build/release-site/Desklink-Windows.zip build/release/
-          if (Test-Path -LiteralPath build/android/Desklink.apk) {
-            Copy-Item build/android/Desklink.apk build/release/Desklink-Android.apk
-          }
+          Copy-Item build/android/Desklink.apk build/release/Desklink-Android.apk
           Compress-Archive -Path 'clients/web/dist/*' -DestinationPath build/release/Desklink-Web.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -142,7 +130,6 @@ jobs:
 
   release:
     needs: [installers, ipad]
-    if: needs.installers.outputs.android-signed == 'true'
     runs-on: ubuntu-24.04
     permissions:
       actions: read

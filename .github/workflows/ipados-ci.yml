@@ -67,14 +67,14 @@ jobs:
           build/ipad/smoke-host clients/web/dist > build/ipad/simulator-connection.log 2>&1 &
           host=$!
           trap 'kill "$host" 2>/dev/null || true' EXIT
-          for attempt in {1..100}; do
+          for attempt in {1..20}; do
             if grep -q 'LISTEN http://' build/ipad/simulator-connection.log; then break; fi
             sleep 0.2
           done
           url="$(sed -n 's/.*LISTEN \(http:.*\)/\1/p' build/ipad/simulator-connection.log)"
           [[ -n "$url" ]]
           launch="$(SIMCTL_CHILD_DESKLINK_SIMULATOR_URL="$url" xcrun simctl launch "$device" site.junhyuk.desklink.ipad)"
-          for attempt in {1..75}; do
+          for attempt in {1..40}; do
             kill -0 "${launch##*: }"
             if grep -q 'first frame 160x96 RGB ' build/ipad/simulator-connection.log; then break; fi
             sleep 1
