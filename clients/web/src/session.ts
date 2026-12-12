@@ -327,11 +327,12 @@ export class Session {
   private audioResumePending = false;
   private audioTrack?: MediaStreamTrack;
   private audible = true;
-  private setIPadAudioSession(type: "ambient" | "playback") {
-    if (!iPadViewer || navigator.userAgent.includes("DesklinkAudio/1")) return;
+  private mixIPadAudio() {
+    // WKWebView needs its own mixing policy even when the app sets mixWithOthers.
+    if (!iPadViewer) return;
     const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     if (audioSession) {
-      try { audioSession.type = type; } catch { /* Let the browser pick the audio route. */ }
+      try { audioSession.type = "ambient"; } catch { /* Let the browser pick the audio route. */ }
     }
   }
   private playSound() {
@@ -345,7 +346,7 @@ export class Session {
       this.playSoundDirect(player);
       return;
     }
-    this.setIPadAudioSession("ambient");
+    this.mixIPadAudio();
     // WebKit needs active media playback as well as a running Web Audio graph.
     try {
       this.audioSource = context.createMediaStreamSource(stream);
@@ -396,7 +397,7 @@ export class Session {
   private playSoundDirect(player: HTMLAudioElement) {
     if (this.player !== player || this.closed) return;
     this.stopMixedSound(player);
-    this.setIPadAudioSession("playback");
+    this.mixIPadAudio();
     player.muted = false;
     void player.play().catch(() => {
       if (this.player === player) this.soundUnavailable();
@@ -501,7 +502,7 @@ export class Session {
     private sharedCursorChanged?: () => void,
   ) {
     if (iPadViewer) {
-      this.setIPadAudioSession("ambient");
+      this.mixIPadAudio();
       // The connect click can start Web Audio before the host answers asynchronously.
       try {
         this.audioContext = new AudioContext();

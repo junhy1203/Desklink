@@ -171,7 +171,7 @@ try {
         !localStorage.getItem("desklink.quality")) {
       localStorage.setItem("desklink.quality", JSON.stringify({resolution:"native", fps:60, mbps:36, preset:3, adaptive:true, hideCursor:true}));
     }
-  }, nativeMouse === "ipad" ? "DesklinkiPad/1.0" : "DesklinkAndroid/1.1");
+  }, nativeMouse === "ipad" ? "DesklinkiPad/1.0 DesklinkAudio/1" : "DesklinkAndroid/1.1");
   if (surfaceMouse) await page.addInitScript(() => {
     Object.defineProperty(HTMLElement.prototype, "requestPointerLock", {value:undefined});
   });
@@ -1154,6 +1154,24 @@ try {
     await header.getByRole("button", {name:"원격 오디오", exact:true, pressed:true}).waitFor();
     await page.waitForFunction(() => window.remoteSoundPlaying() && !window.clientMedia.paused);
     console.log("PASS header audio button stops and restarts the output during client playback");
+    if (nativeMouse === "ipad") {
+      await sound.press("Space");
+      await page.waitForFunction(() => window.remoteAudio.srcObject === null);
+      await page.evaluate(() => {
+        const context = window.remoteAnalyser.context;
+        context.createMediaStreamSource = () => {
+          delete context.createMediaStreamSource;
+          throw new DOMException("Simulated Web Audio failure", "NotSupportedError");
+        };
+        window.beforeFallback = window.clientMedia.currentTime;
+      });
+      await sound.press("Space");
+      await page.waitForFunction(() => !window.remoteAudio.muted && !window.remoteAudio.paused &&
+        window.remoteAudio.currentTime > 0 && !window.clientMedia.paused &&
+        window.clientMedia.currentTime > window.beforeFallback + 0.2);
+      assert.equal(await page.evaluate(() => navigator.audioSession.type), "ambient");
+      console.log("PASS iPad direct audio fallback keeps ambient mixing during client playback");
+    }
     await page.setViewportSize({width:344,height:360});
     await panelBounds();
     const sections = await drawer.evaluate(panel => {

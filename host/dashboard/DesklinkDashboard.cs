@@ -130,9 +130,14 @@ namespace Desklink
             commands.Start();
             try
             {
-                var folder = Path.Combine(launch.StateDir, "Dashboard");
+                // WebView2's browser subprocess needs a user-writable data directory.
+                // Keep the privileged bearer in this process, outside browser storage.
+                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Desklink", "DashboardWebView");
                 var environment = await CoreWebView2Environment.CreateAsync(null, folder);
-                await view.EnsureCoreWebView2Async(environment);
+                var options = environment.CreateCoreWebView2ControllerOptions();
+                options.IsInPrivateModeEnabled = true;
+                await view.EnsureCoreWebView2Async(environment, options);
                 if (parentClosed) return;
                 var core = view.CoreWebView2;
                 core.Settings.AreDevToolsEnabled = false;
@@ -156,17 +161,26 @@ namespace Desklink
                         Close();
                     }
                 };
-                core.Navigate(origin.AbsoluteUri + "#manage=" + launch.Token +
+                var manager = new Uri(origin, "/manager").AbsoluteUri;
+                var session = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N").Substring(0, 11);
+                core.AddWebResourceRequestedFilter(manager, CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += (source, request) => {
+                    var r = request.Request;
+                    if (r.Method == "POST" && r.Uri == manager && r.Headers.Contains("Authorization") &&
+                        r.Headers.GetHeader("Authorization") == "Bearer " + session &&
+                        r.Headers.Contains("Origin") && r.Headers.GetHeader("Origin") == origin.GetLeftPart(UriPartial.Authority))
+                        r.Headers.SetHeader("Authorization", "Bearer " + launch.Token);
+                };
+                core.Navigate(origin.AbsoluteUri + "#manage=" + session +
                     (launch.Settings || settingsPending ? "&panel=settings" : ""));
-                launch.Token = null;
             }
             catch (WebView2RuntimeNotFoundException)
             {
                 ShowError("대시보드를 표시하려면 Microsoft WebView2 Runtime이 필요합니다.");
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                if (!parentClosed) ShowError("Desklink 대시보드를 시작할 수 없습니다. 호스트를 다시 실행해 주세요.");
+                if (!parentClosed) ShowError("Desklink 대시보드를 시작할 수 없습니다. 오류 " + error.HResult.ToString("X8"));
             }
         }
 
