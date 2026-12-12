@@ -60,6 +60,8 @@ export function KeyboardLauncher({ trigger, video, optical, hidden, choosing, st
   onDismiss: () => void;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
+  const touch = useRef<{ id: number; x: number; y: number } | null>(null);
+  const handledTouch = useRef(false);
   const choicesId = useId();
   useEffect(() => {
     if (!choosing) return;
@@ -80,7 +82,24 @@ export function KeyboardLauncher({ trigger, video, optical, hidden, choosing, st
       trigger.current?.focus();
     }}>
     <button ref={trigger} type="button" className="keyboardTrigger" aria-label="가상 키보드"
-      aria-controls={choicesId} aria-expanded={choosing} onClick={onToggle}>
+      aria-controls={choicesId} aria-expanded={choosing}
+      onPointerDown={event => {
+        handledTouch.current = false;
+        touch.current = event.pointerType === "touch" && event.isPrimary
+          ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+      }}
+      onPointerUp={event => {
+        const start = touch.current;
+        touch.current = null;
+        if (start?.id !== event.pointerId) return;
+        handledTouch.current = true;
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 6) onToggle();
+      }}
+      onPointerCancel={() => { touch.current = null; }}
+      onClick={event => {
+        if (event.detail === 0 || !handledTouch.current) onToggle();
+        handledTouch.current = false;
+      }}>
       <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" video={video} disabled={hidden || !optical}/>
         <Icon name="keyboard" size={22}/></span>
     </button>

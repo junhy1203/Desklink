@@ -79,6 +79,10 @@ export function FloatingControl({ stage, control, expanded, toggle, video, optic
     screen.dataset.dock = dock.current.edge;
     screen.style.setProperty("--anchor-y", (dock.current.height * 100) + "%");
     event.stopPropagation();
+    if (!suppress.current && event.pointerType === "touch") {
+      suppress.current = true;
+      toggle();
+    }
   }
 
   return <button ref={control} type="button" className="menuBall"
@@ -90,7 +94,7 @@ export function FloatingControl({ stage, control, expanded, toggle, video, optic
     }}
     onClick={event => {
       event.stopPropagation();
-      if (!suppress.current) toggle();
+      if (event.detail === 0 || !suppress.current) toggle();
       suppress.current = false;
     }}>
     <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" video={video} disabled={expanded || !optical}/>
