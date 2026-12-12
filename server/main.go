@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"desklink.local/server/peersecurity"
@@ -40,6 +41,7 @@ var addr = flag.String("listen", "127.0.0.1:8180", "HTTP(S) address")
 var usbMediaPort = flag.Int("usb-media-port", 0, "optional loopback-only ICE-TCP port for an ADB reverse tunnel")
 var desktop = flag.Bool("desktop", false, "open the local host app")
 var trayStart = flag.Bool("tray-start", false, "start the Windows host in the notification area")
+var updateReady = flag.Bool("update-ready", false, "acknowledge protected startup on the inherited pipe")
 var startupMaintenance = flag.String("startup-maintenance", "", "installer startup maintenance")
 var cert = flag.String("cert", "", "TLS certificate")
 var keyFile = flag.String("key", "", "TLS private key")
@@ -63,14 +65,16 @@ type admission struct {
 	viewer       string
 	accountID    string
 	approved     bool
-	spectators   int
+	spectators   map[string]context.CancelFunc
 	controllers  map[string]context.CancelFunc
+	waiting      string
 	expires      time.Time
 	decision     chan bool
 	active       bool
 	paused       bool
 	stop         context.CancelFunc
-	opening      chan struct{}
+	opening      int
+	bySource     map[string]int
 	localProfile *profile
 }
 
@@ -111,16 +115,32 @@ func (a *admission) clearLocked() {
 	a.viewer = ""
 	a.accountID = ""
 	a.approved = false
+	a.waiting = ""
 	a.decision = nil
 }
 
 func (a *admission) shareAllowed(account string) bool {
-	return !a.paused && a.approved && a.accountID == account && len(a.controllers)+a.spectators < 3
+	return !a.paused && a.approved && a.accountID == account && len(a.controllers)+len(a.spectators) < 3
 }
 
-func (a *admission) stopControllers() {
+// The admission lock covers registration, revocation and the final teardown.
+func (a *admission) stopPeers() {
+	a.approved = false
+	a.decision = nil
 	for _, cancel := range a.controllers {
 		cancel()
+	}
+	for _, cancel := range a.spectators {
+		cancel()
+	}
+}
+
+func (a *admission) leaveSpectator(id string) {
+	a.Lock()
+	defer a.Unlock()
+	delete(a.spectators, id)
+	if len(a.spectators) == 0 && len(a.controllers) == 0 {
+		a.clearLocked()
 	}
 }
 
@@ -128,8 +148,13 @@ func (a *admission) leaveController(id string) {
 	a.Lock()
 	defer a.Unlock()
 	delete(a.controllers, id)
-	if len(a.controllers) == 0 {
-		a.controllers = nil
+	if a.waiting == id {
+		a.waiting = ""
+	}
+	if len(a.controllers) == 0 || (len(a.controllers) == 1 && a.waiting != "") {
+		a.stopPeers()
+	}
+	if len(a.controllers) == 0 && len(a.spectators) == 0 {
 		a.clearLocked()
 	}
 }
@@ -177,21 +202,50 @@ func sameOrigin(r *http.Request) bool {
 	}
 	return o.Scheme == scheme && strings.EqualFold(o.Host, r.Host) && o.User == nil
 }
+
+const directProtocol = "desklink.v1"
+
+func upgradeProof(invite string) string {
+	sum := sha256.Sum256([]byte("desklink-upgrade-v1\x00" + invite))
+	return "proof." + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
 func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
-	if a.opening != nil {
-		select {
-		case a.opening <- struct{}{}:
-		default:
-			http.Error(w, "connection busy", http.StatusServiceUnavailable)
-			return
-		}
+	a.Lock()
+	invite := a.code
+	available := !a.active && !a.paused && invite != "" && time.Now().Before(a.expires)
+	a.Unlock()
+	protocols := websocket.Subprotocols(r)
+	source, _, err := net.SplitHostPort(r.RemoteAddr)
+	if !available || err != nil || !sameOrigin(r) || len(protocols) != 2 || protocols[0] != directProtocol ||
+		subtle.ConstantTimeCompare([]byte(protocols[1]), []byte(upgradeProof(invite))) != 1 {
+		http.Error(w, "invalid invitation", http.StatusForbidden)
+		return
 	}
+	// Only holders of a valid invitation can reserve a handshake slot.
+	// The encrypted offer and single-use claim are still mandatory.
+	a.Lock()
+	if a.bySource == nil {
+		a.bySource = make(map[string]int)
+	}
+	if a.bySource[source] >= 4 || a.opening >= 16 {
+		a.Unlock()
+		http.Error(w, "connection busy", http.StatusServiceUnavailable)
+		return
+	}
+	a.bySource[source]++
+	a.opening++
+	a.Unlock()
 	release := func() {
-		if a.opening != nil {
-			<-a.opening
+		a.Lock()
+		a.bySource[source]--
+		if a.bySource[source] == 0 {
+			delete(a.bySource, source)
 		}
+		a.opening--
+		a.Unlock()
 	}
-	up := websocket.Upgrader{CheckOrigin: sameOrigin, HandshakeTimeout: 5 * time.Second}
+	up := websocket.Upgrader{CheckOrigin: sameOrigin, Subprotocols: []string{directProtocol}, HandshakeTimeout: 5 * time.Second}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		release()
@@ -199,7 +253,7 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(128 << 10)
-	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	ws.SetReadDeadline(time.Now().Add(4 * time.Second))
 	var req offer
 	err = ws.ReadJSON(&req)
 	release()
@@ -210,10 +264,7 @@ func (a *admission) serve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	send := func(v any) error { ws.SetWriteDeadline(time.Now().Add(4 * time.Second)); return ws.WriteJSON(v) }
-	a.Lock()
-	invite := a.code
-	a.Unlock()
-	if invite == "" || !req.authenticate(peersecurity.Direct(invite), "local") {
+	if !req.authenticate(peersecurity.Direct(invite), "local") {
 		send(map[string]string{"error": "보안 초대 코드가 일치하지 않습니다. 호스트와 뷰어 버전을 확인하세요."})
 		return
 	}
@@ -296,6 +347,13 @@ func main() {
 		return
 	}
 	flag.Parse()
+	var ready *os.File
+	if *updateReady {
+		if !*trayStart || !windows.GetCurrentProcessToken().IsElevated() {
+			log.Fatal("invalid update acknowledgment")
+		}
+		ready, os.Stdout = os.Stdout, os.Stderr
+	}
 	switch *captureMode {
 	case "av1-auto", "ffmpeg", "auto", "native":
 	default:
@@ -329,32 +387,26 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	var stateDir string
 	if *desktop {
-		name, _ := windows.UTF16PtrFromString("Local\\DesklinkAccountManager")
-		lock, err := windows.CreateMutex(nil, false, name)
-		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			if lock != 0 {
-				windows.CloseHandle(lock)
-			}
-			if !*trayStart {
-				if protectedHostDirectory(installDir) {
-					dialog("Desklink 호스트가 이미 실행 중입니다. 알림 영역의 Desklink 메뉴에서 종료한 후 관리자 권한으로 다시 실행하세요.")
-				} else if !focusRunningDashboard() {
-					dialog("호스트가 실행 중입니다. 잠시 후 다시 열어 주세요.")
-				}
-			}
+		var err error
+		stateDir, err = hostStateDirectory(windows.GetCurrentProcessToken().IsElevated())
+		if err != nil {
+			log.Fatal(err)
+		}
+		lock, running, err := desktopInstance(stateDir, !*trayStart)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if lock != nil {
+			defer lock.Close()
+		}
+		if running {
 			return
 		}
-		if err != nil {
-			log.Fatal("이미 호스트가 실행 중이거나 잠금을 열 수 없습니다.")
-		}
-		defer windows.CloseHandle(lock)
-		dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
-		if os.MkdirAll(dir, 0700) == nil {
-			if f, err := os.OpenFile(filepath.Join(dir, "host-crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
-				_ = debug.SetCrashOutput(f, debug.CrashOptions{})
-				_ = f.Close()
-			}
+		if f, err := os.OpenFile(filepath.Join(stateDir, "host-crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+			_ = f.Close()
 		}
 	}
 	if *ffmpeg == "" {
@@ -398,7 +450,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	a := &admission{opening: make(chan struct{}, 16)}
+	a := &admission{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/session", a.serve)
 	mux.Handle("/", http.FileServer(http.Dir(*web)))
@@ -417,11 +469,11 @@ func main() {
 		if !net.ParseIP(host).IsLoopback() || useTLS {
 			log.Fatal("desktop manager requires loopback HTTP")
 		}
-		managerFile := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink", "manager.bin")
+		managerFile := filepath.Join(stateDir, "manager.bin")
 		if *videoDiagnosticsPath == "" {
 			*videoDiagnosticsPath = filepath.Join(filepath.Dir(managerFile), "Diagnostics", "video.jsonl")
 		}
-		p, err := newProfile(a)
+		p, err := newProfile(a, stateDir)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -441,7 +493,7 @@ func main() {
 		}
 		defer os.Remove(managerFile)
 		mux.HandleFunc("/manager", p.manage)
-		dashboard := &dashboardProcess{address: ln.Addr().String(), token: p.token}
+		dashboard := &dashboardProcess{address: ln.Addr().String(), token: p.token, stateDir: stateDir}
 		defer dashboard.close()
 		go runTray(p, dashboard)
 		if !*trayStart {
@@ -467,6 +519,9 @@ func main() {
 			a.command("stop")
 			srv.Close()
 		}()
+	}
+	if ready != nil {
+		ln = &readyListener{Listener: ln, ready: ready}
 	}
 	if useTLS {
 		err = srv.ServeTLS(ln, *cert, *keyFile)

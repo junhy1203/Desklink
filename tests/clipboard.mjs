@@ -104,7 +104,7 @@ try {
     await page.goto("https://clipboard.test/");
     const button = name => page.getByRole("button", {name, exact:true});
     const sync = page.getByRole("checkbox", {name:"Sync clipboard"});
-    const syncing = page.getByText("자동 동기화 중", {exact:true});
+    const waitForSync = text => page.waitForFunction(expected => state.deviceText === expected, text, {timeout:7000});
 
     await button("Connect").click();
     assert.equal(await sync.isChecked(), true);
@@ -114,7 +114,7 @@ try {
       await page.evaluate(() => { state.approved = true; });
       await page.clock.runFor(3100);
     }
-    await syncing.waitFor({timeout:7000});
+    await waitForSync("초기 Windows");
     assert.deepEqual(await page.evaluate(() => [state.deviceText, state.sends]), ["초기 Windows", 0]);
 
     await page.evaluate(() => setHost("Windows에서 복사 🧪\n다음 줄"));
@@ -134,7 +134,7 @@ try {
       await button("Disconnect").click();
       await button("Connect").click();
       assert.equal(await sync.isChecked(), true);
-      await syncing.waitFor({timeout:7000});
+      await waitForSync("호스트 동기화 중지 후 복사");
       assert.equal(await page.evaluate(() => state.deviceText), "호스트 동기화 중지 후 복사");
       await button("Block clipboard").click();
       await page.getByText("클립보드 동기화 일시 중지", {exact:true}).waitFor();
@@ -143,7 +143,7 @@ try {
       await page.clock.runFor(2500);
       assert.deepEqual(await page.evaluate(() => [state.calls, state.deviceText]), [blockedCalls, "호스트 동기화 중지 후 복사"]);
       await button("Allow clipboard").click();
-      await syncing.waitFor({timeout:7000});
+      await waitForSync("차단 중 Windows에서 복사");
       assert.equal(await page.evaluate(() => state.deviceText), "차단 중 Windows에서 복사");
       await sync.uncheck();
 

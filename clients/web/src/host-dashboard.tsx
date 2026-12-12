@@ -135,7 +135,7 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ action, id }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(["add", "allow", "enable-direct"].includes(action) ? 60000 : 8000),
     });
     if (!result.ok) throw Error((await result.text()).trim());
     return result.json();

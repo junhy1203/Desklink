@@ -19,6 +19,7 @@ namespace Desklink
     {
         public string Address { get; set; }
         public string Token { get; set; }
+        public string StateDir { get; set; }
         public bool Settings { get; set; }
     }
 
@@ -129,8 +130,7 @@ namespace Desklink
             commands.Start();
             try
             {
-                var folder = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ??
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Desklink", "Dashboard");
+                var folder = Path.Combine(launch.StateDir, "Dashboard");
                 var environment = await CoreWebView2Environment.CreateAsync(null, folder);
                 await view.EnsureCoreWebView2Async(environment);
                 if (parentClosed) return;

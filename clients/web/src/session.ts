@@ -846,10 +846,12 @@ export class Session {
       await poll();
       return;
     }
+    if (!peerKey) throw Error("직접 연결 초대 코드가 필요합니다.");
     const ws = (this.ws = new WebSocket(
       (location.protocol === "https:" ? "wss://" : "ws://") +
         location.host +
         "/session",
+      ["desklink.v1", peerKey.proof],
     ));
     this.connectionTimer = window.setTimeout(() => this.close("호스트가 응답하지 않았습니다."), 60000);
     ws.onopen = () => ws.send(JSON.stringify(wireOffer()));

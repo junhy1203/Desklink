@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -18,6 +21,7 @@ type dashboardProcess struct {
 	mu          sync.Mutex
 	address     string
 	token       string
+	stateDir    string
 	command     *exec.Cmd
 	control     io.WriteCloser
 	done        chan struct{}
@@ -61,9 +65,9 @@ func (d *dashboardProcess) show(settings bool) error {
 	}
 	done := make(chan struct{})
 	if err := json.NewEncoder(control).Encode(struct {
-		Address, Token string
-		Settings       bool
-	}{d.address, d.token, settings}); err != nil {
+		Address, Token, StateDir string
+		Settings                 bool
+	}{d.address, d.token, d.stateDir, settings}); err != nil {
 		control.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -114,18 +118,114 @@ func (d *dashboardProcess) close() {
 	}
 }
 
-func focusRunningDashboard() bool {
+// Keep a single writer for the profile from the start of initialization.
+// For a user-writable profile the PID is only a hint, never proof of identity.
+func claimProfile(dir string) (*os.File, error) {
+	path := filepath.Join(dir, "host.lock")
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, windows.FILE_SHARE_READ,
+		nil, windows.OPEN_ALWAYS, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(h), path)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.NumberOfLinks != 1 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		file.Close()
+		return nil, errors.New("invalid host lock file")
+	}
+	var data [4]byte
+	binary.LittleEndian.PutUint32(data[:], windows.GetCurrentProcessId())
+	if _, err := file.Write(data[:]); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func desktopInstance(dir string, focus bool) (*os.File, bool, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, false, err
+	}
+	token := windows.GetCurrentProcessToken()
+	current, err := token.GetTokenUser()
+	if err != nil {
+		return nil, false, err
+	}
+	lock, clash := claimProfile(dir)
+	if clash != nil && token.IsElevated() && !errors.Is(clash, windows.ERROR_SHARING_VIOLATION) {
+		return nil, false, clash
+	}
 	user := windows.NewLazySystemDLL("user32.dll")
-	find := user.NewProc("FindWindowW")
-	post := user.NewProc("PostMessageW")
-	name, _ := windows.UTF16PtrFromString(trayWindowName)
-	for attempt := 0; attempt < 12; attempt++ {
-		hwnd, _, _ := find.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)))
-		if hwnd != 0 {
-			result, _, _ := post.Call(hwnd, trayShowDashboard, 0, 0)
-			return result != 0
+	find := user.NewProc("FindWindowExW")
+	owner := user.NewProc("GetWindowThreadProcessId")
+	class, _ := windows.UTF16PtrFromString(trayWindowName)
+	for attempt := 0; ; attempt++ {
+		var hwnd uintptr
+		for {
+			hwnd, _, _ = find.Call(0, hwnd, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(class)))
+			if hwnd == 0 {
+				break
+			}
+			var pid uint32
+			owner.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+			if !matchingHost(pid, exe, current.User.Sid, token.IsElevated()) {
+				continue
+			}
+			if focus {
+				user.NewProc("PostMessageW").Call(hwnd, trayShowDashboard, 0, 0)
+			}
+			return lock, true, nil
+		}
+		if clash == nil || attempt >= 12 {
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return false
+	if clash != nil {
+		// A real host can still be initializing its encoder with no tray yet.
+		if token.IsElevated() {
+			return nil, true, nil // Only admins can hold the protected profile.
+		}
+		if f, err := os.Open(filepath.Join(dir, "host.lock")); err == nil {
+			defer f.Close()
+			var data [4]byte
+			if _, err := io.ReadFull(f, data[:]); err == nil &&
+				matchingHost(binary.LittleEndian.Uint32(data[:]), exe, current.User.Sid, false) {
+				return nil, true, nil
+			}
+		}
+	}
+	return lock, false, nil
+}
+
+func matchingHost(pid uint32, exe string, user *windows.SID, elevated bool) bool {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(process)
+	var session, own uint32
+	if windows.ProcessIdToSessionId(pid, &session) != nil ||
+		windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &own) != nil || session != own {
+		return false
+	}
+	var token windows.Token
+	if windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token) != nil {
+		return false
+	}
+	defer token.Close()
+	peer, err := token.GetTokenUser()
+	if err != nil || !user.Equals(peer.User.Sid) || token.IsElevated() != elevated {
+		return false
+	}
+	path := make([]uint16, 32768)
+	size := uint32(len(path))
+	return windows.QueryFullProcessImageName(process, 0, &path[0], &size) == nil &&
+		strings.EqualFold(windows.UTF16ToString(path[:size]), exe)
 }

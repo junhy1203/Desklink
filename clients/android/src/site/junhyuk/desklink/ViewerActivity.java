@@ -163,6 +163,8 @@ public final class ViewerActivity extends Activity {
     private void open(Uri origin, boolean home, String message) {
         closeViewer();
         dashboard = home;
+        // An ADB reverse address alone cannot authenticate the app serving the page.
+        final boolean nativeBridge = "https".equalsIgnoreCase(origin.getScheme());
         viewer = new WebView(this) {
             private float pendingX;
             private float pendingY;
@@ -251,7 +253,7 @@ public final class ViewerActivity extends Activity {
             nativeVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
         viewer.getSettings().setUserAgentString(viewer.getSettings().getUserAgentString() +
-            " DesklinkAndroid/1.1 DesklinkClipboard/1 DesklinkOAuth/2" +
+            (nativeBridge ? " DesklinkAndroid/1.1 DesklinkClipboard/1 DesklinkOAuth/2" : " DesklinkAndroid/USB") +
             (nativeVersion == null || nativeVersion.isEmpty() ? "" : " DesklinkNativeVersion/" + nativeVersion));
         viewer.setWebViewClient(new WebViewClient() {
             private boolean notified;
@@ -262,11 +264,11 @@ public final class ViewerActivity extends Activity {
 
             private boolean trusted(WebView view) {
                 String location = view.getUrl();
-                return viewer == view && committed && location != null && allowedPage(origin, Uri.parse(location));
+                return nativeBridge && viewer == view && committed && location != null && allowedPage(origin, Uri.parse(location));
             }
 
             private void connectClipboard(WebView view, String nonce) {
-                if (!connected || nonce == null || !nonce.matches("[a-f0-9]{32}")) return;
+                if (!trusted(view) || !connected || nonce == null || !nonce.matches("[a-f0-9]{32}")) return;
                 if (clipboardPort != null) clipboardPort.close();
                 WebMessagePort[] channel = view.createWebMessageChannel();
                 clipboardPort = channel[0];
@@ -420,6 +422,8 @@ public final class ViewerActivity extends Activity {
             @Override public void onHideCustomView() { leaveFullscreen(); }
         });
         stage.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        usbViewer = !nativeBridge;
+        updateStreamingHints();
         bars();
         viewer.loadUrl(origin.toString());
     }
@@ -498,6 +502,7 @@ public final class ViewerActivity extends Activity {
     private void closeViewer() {
         leaveFullscreen();
         connected = false;
+        usbViewer = false;
         updateStreamingHints();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (viewer == null) return;
@@ -529,8 +534,10 @@ public final class ViewerActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private boolean usbViewer;
+
     private void updateStreamingHints() {
-        boolean active = connected && resumed;
+        boolean active = (connected || usbViewer) && resumed;
         WindowManager.LayoutParams attrs = getWindow().getAttributes();
         float preferred = 0;
         Display display = stage.getDisplay();

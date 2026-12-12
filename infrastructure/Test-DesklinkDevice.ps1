@@ -13,6 +13,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 Add-Type -AssemblyName System.Net.Http
 $profileDir = Join-Path $env:LOCALAPPDATA 'Desklink'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $profileDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ("Desklink-HostState-" + $identity.User.Value)
+}
 $managerPath = Join-Path $profileDir 'manager.bin'
 $plain = [Security.Cryptography.ProtectedData]::Unprotect(
     [IO.File]::ReadAllBytes($managerPath), $null,

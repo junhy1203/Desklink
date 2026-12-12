@@ -136,6 +136,12 @@ try {
     };
   });
   if (sessionUI) await page.addInitScript(isIPad => {
+    window.remoteVideoCopies = 0;
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      if (source instanceof HTMLVideoElement && source.closest(".sessionVideoSurface")) window.remoteVideoCopies++;
+      return drawImage.call(this, source, ...args);
+    };
     const play = HTMLAudioElement.prototype.play;
     HTMLAudioElement.prototype.play = function () {
       if (this !== window.clientMedia) window.remoteAudio = this;
@@ -440,12 +446,15 @@ try {
   if (accountOnly && !watchOnly) await page.addInitScript(() => {
     localStorage.setItem("desklink.input", JSON.stringify({mode:"direct",layout:"local"}));
   });
-  if (sessionUI) await page.addInitScript(() => {
+  if (sessionUI) await page.addInitScript(isIPad => {
     if (sessionStorage.getItem("desklink.test.sessionQuality")) return;
     sessionStorage.setItem("desklink.test.sessionQuality", "1");
-    const quality = JSON.parse(localStorage.getItem("desklink.quality") || "{}");
+    // The iPad fixture also seeds legacy 60 FPS settings. Init script order is
+    // unspecified, so supply both rates for the session controls scenario.
+    const quality = isIPad ? {resolution:"native", mbps:500, preset:3, hideCursor:true}
+      : JSON.parse(localStorage.getItem("desklink.quality") || "{}");
     localStorage.setItem("desklink.quality", JSON.stringify({ ...quality, fps: 55 }));
-  });
+  }, nativeMouse === "ipad");
   await page.goto(entry+"/#link=pair-fixture&name=Desktop");
   const loginButton = page.getByRole("button",{name:"Google로 로그인"});
   await loginButton.waitFor();
@@ -623,6 +632,8 @@ try {
     await page.setViewportSize({width:392,height:740});
     await page.getByRole("button", {name:"세션 설정",exact:true}).click();
     const drawer = page.locator("#session-tools");
+    // A fixed initial resolution can already have the fit segment selected.
+    await drawer.getByRole("radio",{name:"실제 크기",exact:true}).click();
     await drawer.getByRole("radio",{name:"화면 맞춤",exact:true}).click();
     const expectedSize = await video.evaluate(v => ({width:v.clientWidth*devicePixelRatio,height:v.clientHeight*devicePixelRatio}));
     await drawer.getByRole("button",{name:"가상 모니터 추가",exact:true}).click();
@@ -891,6 +902,12 @@ try {
         window.clientMedia.currentTime > window.resumeMediaTime + 0.2 && window.remoteSoundPlaying();
     });
     assert.equal(await page.evaluate(() => window.videoPaused), false);
+    await page.locator(".connectionOverlay").waitFor({state:"detached"});
+    assert.equal(await page.evaluate(() => window.remoteVideoCopies), 0, "overlay controls must not copy live remote frames");
+    if (captureDirectory) {
+      await mkdir(captureDirectory, {recursive:true});
+      await page.screenshot({path:resolve(captureDirectory, "session-playback.png")});
+    }
     console.log("PASS starting client media leaves remote frames and remote audio playing together");
     await video.focus();
     await page.keyboard.down("w");
@@ -974,6 +991,10 @@ try {
     }
     const disconnect = header.getByRole("button", {name:"연결 종료", exact:true});
     await disconnect.waitFor();
+    await header.evaluate(async element => {
+      await Promise.allSettled(element.getAnimations({subtree:true})
+        .filter(a => a.transitionProperty === "background-color").map(a => a.finished));
+    });
     const buttons = await header.locator(".dockHeaderActions button").evaluateAll(elements => elements.map(button => {
       const style = getComputedStyle(button);
       const {width, height, borderRadius, backgroundColor} = style;
@@ -1382,6 +1403,9 @@ try {
   const menu=page.getByRole("button",{name:"세션 설정",exact:true});
   await menu.waitFor();
   const keyboardLauncher = page.getByRole("button", {name:"가상 키보드", exact:true});
+  if (watchOnly) {
+    assert.equal(await keyboardLauncher.count(), 0, "a spectator cannot send virtual keys");
+  } else {
   assert.equal(await keyboardLauncher.isVisible(), true);
   await keyboardLauncher.click();
   await page.getByRole("button", {name:"화면 하단", exact:true}).click();
@@ -1459,6 +1483,7 @@ try {
   assert.equal(await f1.isVisible(), false);
   await virtualKeyboard.getByRole("button", {name:"키보드 닫기", exact:true}).click();
   await page.waitForFunction(() => document.querySelector("video").clientHeight === 360);
+  }
   await menu.click();
   const drawer=page.locator(".sessionDrawer");
   await page.waitForFunction(() => {

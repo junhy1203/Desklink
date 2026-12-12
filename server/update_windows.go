@@ -16,8 +16,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,8 +263,15 @@ func hostUpdateInstallDir() (string, bool, error) {
 }
 
 func confirmHostUpdate(version string) bool {
-	title, _ := windows.UTF16PtrFromString("Desklink 업데이트")
-	message, _ := windows.UTF16PtrFromString("Desklink " + version + "을 설치할까요?\n\n설치하는 동안 진행 중인 원격 연결이 종료되고 호스트가 다시 시작됩니다.")
+	return confirmHostAction("Desklink 업데이트", "Desklink "+version+"을 설치할까요?\n\n설치하는 동안 진행 중인 원격 연결이 종료되고 호스트가 다시 시작됩니다.")
+}
+
+func confirmHostAction(caption, prompt string) bool {
+	title, _ := windows.UTF16PtrFromString(caption)
+	message, err := windows.UTF16PtrFromString(prompt)
+	if err != nil {
+		return false
+	}
 	const yesNoDefaultNo = 0x00000004 | 0x00000100
 	const questionForeground = 0x00000020 | 0x00010000 | 0x00040000
 	answer, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(
@@ -385,12 +392,18 @@ func runHostUpdateWorker(pid uint32, install, expectedVersion string) error {
 	} else if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 		return err
 	}
-	launch := func() (*os.Process, error) {
+	launch := func(ready *os.File) (*os.Process, error) {
 		args := []string{"-tray-start"}
 		if protected {
 			args = append(args, "-ffmpeg", filepath.Join(install, "ffmpeg.exe"))
 		}
+		if ready != nil {
+			args = append(args, "-update-ready")
+		}
 		cmd := exec.Command(filepath.Join(install, "DesklinkHost.exe"), args...)
+		if ready != nil {
+			cmd.Stdout = ready
+		}
 		cmd.Dir = install
 		if err := cmd.Start(); err != nil {
 			return nil, err
@@ -398,7 +411,7 @@ func runHostUpdateWorker(pid uint32, install, expectedVersion string) error {
 		return cmd.Process, nil
 	}
 	start := func() error {
-		process, err := launch()
+		process, err := launch(nil)
 		if err != nil {
 			return err
 		}
@@ -422,14 +435,21 @@ func runHostUpdateWorker(pid uint32, install, expectedVersion string) error {
 		}
 		return errors.Join(err, start())
 	}
-	started, err := launch()
+	reader, writer, err := os.Pipe()
 	if err == nil {
-		if waitForUpdatedHost(expectedVersion) {
-			return started.Release()
+		var started *os.Process
+		started, err = launch(writer)
+		writer.Close()
+		if err == nil {
+			if waitForUpdatedHost(reader, started, expectedVersion, 10*time.Second) {
+				return started.Release()
+			}
+			_ = started.Kill()
+			_, _ = started.Wait()
+			err = errors.New("업데이트된 호스트가 준비되지 않았습니다. 이전 버전을 복구합니다.")
+		} else {
+			reader.Close()
 		}
-		_ = started.Kill()
-		_, _ = started.Wait()
-		err = errors.New("업데이트된 호스트가 준비되지 않았습니다. 이전 버전을 복구합니다.")
 	}
 	if moveErr := moveUpdateDirectory(install, filepath.Join(stage, "failed")); moveErr != nil {
 		return errors.Join(err, moveErr)
@@ -452,50 +472,46 @@ func moveUpdateDirectory(from, to string) error {
 	return err
 }
 
-func waitForUpdatedHost(expectedVersion string) bool {
-	managerFile := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink", "manager.bin")
-	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{}, CheckRedirect: updateClient.CheckRedirect}
-	defer client.CloseIdleConnections()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if updatedHostReady(client, managerFile, expectedVersion) {
-			return true
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	return false
+// Only the launched child inherits the write end. Acknowledge once the HTTP
+// server has installed its handlers and entered its first accept loop.
+type readyListener struct {
+	net.Listener
+	ready *os.File
 }
 
-func updatedHostReady(client *http.Client, managerFile, expectedVersion string) bool {
-	encrypted, err := os.ReadFile(managerFile)
-	if err != nil {
+func (l *readyListener) Accept() (net.Conn, error) {
+	if l.ready != nil {
+		_, err := fmt.Fprintf(l.ready, "%d %s\n", os.Getpid(), hostVersion)
+		l.ready.Close()
+		l.ready = nil
+		if err != nil {
+			return nil, err
+		}
+	}
+	return l.Listener.Accept()
+}
+
+func waitForUpdatedHost(reader *os.File, child *os.Process, version string, timeout time.Duration) bool {
+	defer reader.Close()
+	want := fmt.Sprintf("%d %s\n", child.Pid, version)
+	done := make(chan bool, 1)
+	go func() {
+		b := make([]byte, len(want))
+		_, err := io.ReadFull(reader, b)
+		done <- err == nil && string(b) == want
+	}()
+	select {
+	case ok := <-done:
+		if !ok {
+			return false
+		}
+	case <-time.After(timeout):
 		return false
 	}
-	clear, err := protect(encrypted, false)
-	if err != nil {
-		return false
-	}
-	var manager struct{ Addr, Token string }
-	if json.Unmarshal(clear, &manager) != nil || !strings.HasPrefix(manager.Addr, "127.0.0.1:") || len(manager.Token) != 43 {
-		return false
-	}
-	address := "http://" + manager.Addr
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Hostname() != "127.0.0.1" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Port() == "" {
-		return false
-	}
-	req, err := http.NewRequest(http.MethodPost, address+"/manager", strings.NewReader(`{"action":"status"}`))
-	if err != nil {
-		return false
-	}
-	req.Header.Set("Authorization", "Bearer "+manager.Token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", address)
-	res, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer res.Body.Close()
-	var status struct{ Version string }
-	return res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&status) == nil && status.Version == expectedVersion
+	alive := false
+	err := child.WithHandle(func(handle uintptr) {
+		result, err := windows.WaitForSingleObject(windows.Handle(handle), 0)
+		alive = err == nil && result == uint32(windows.WAIT_TIMEOUT)
+	})
+	return err == nil && alive
 }
