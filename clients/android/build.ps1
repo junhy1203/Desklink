@@ -3,7 +3,6 @@ param(
     [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
     [string]$Jdk = "$env:ProgramFiles\Android\Android Studio\jbr",
     [string]$BuildTools = '36.0.0',
-    [string]$WebDist,
     [string]$SigningKey,
     [string]$KeyAlias = 'desklink',
     [ValidateRange(1, 2100000000)][int]$VersionCode,
@@ -35,14 +34,6 @@ function Run-Tool([string]$Program, [string[]]$Arguments) {
 $previousJava = $env:JAVA_HOME
 try {
     $env:JAVA_HOME = $Jdk
-    if (!$WebDist) {
-        Push-Location (Join-Path $root 'clients/web')
-        try {
-            if (!(Test-Path -LiteralPath 'node_modules/vite/package.json')) { Run-Tool 'npm.cmd' @('ci') }
-            Run-Tool 'npm.cmd' @('run','build')
-            $WebDist = (Resolve-Path -LiteralPath 'dist').Path
-        } finally { Pop-Location }
-    }
     $null = New-Item -ItemType Directory -Path $out,"$work/classes","$work/dex" -Force
     Copy-Item -LiteralPath "$PSScriptRoot/res","$PSScriptRoot/src" -Destination $work -Recurse
     Copy-Item -LiteralPath "$PSScriptRoot/AndroidManifest.xml" -Destination $work
@@ -61,14 +52,12 @@ try {
         $signing = @('--ks',$debugKey,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android','--key-pass','pass:android')
     }
     Run-Tool $aapt @('compile','--dir',"$work/res",'-o',"$work/resources.zip")
-    $null = New-Item -ItemType Directory -Path "$work/assets/web"
-    Copy-Item -LiteralPath "$WebDist/index.html","$WebDist/assets" -Destination "$work/assets/web" -Recurse
     Run-Tool $aapt @('link','-o',"$work/app.apk",'-I',$androidJar,'--manifest',"$work/AndroidManifest.xml",
         '--version-code',"$VersionCode",'--version-name',$VersionName,'--replace-version',"$work/resources.zip")
     Run-Tool "$Jdk/bin/javac.exe" @('--release','8','-encoding','UTF-8','-classpath',$androidJar,'-d',"$work/classes","$work/src/site/junhyuk/desklink/ViewerActivity.java")
     Run-Tool $jar @('cf',"$work/classes.jar",'-C',"$work/classes",'.')
     Run-Tool "$toolsDir/d8.bat" @('--min-api','26','--lib',$androidJar,'--output',"$work/dex","$work/classes.jar")
-    Run-Tool $jar @('uf',"$work/app.apk",'-C',"$work/dex",'classes.dex','-C',$work,'assets')
+    Run-Tool $jar @('uf',"$work/app.apk",'-C',"$work/dex",'classes.dex')
     Run-Tool "$toolsDir/zipalign.exe" @('-f','4',"$work/app.apk","$work/aligned.apk")
     Run-Tool "$toolsDir/apksigner.bat" (@('sign') + $signing + @('--out',"$work/Desklink.apk","$work/aligned.apk"))
     Run-Tool "$toolsDir/apksigner.bat" @('verify','--verbose',"$work/Desklink.apk")

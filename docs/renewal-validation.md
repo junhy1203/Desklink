@@ -33,7 +33,7 @@ Push-Location clients/web
 npm ci
 npm run build
 Pop-Location
-.\clients\android\build.ps1 -WebDist (Resolve-Path clients/web/dist).Path
+.\clients\android\build.ps1
 ```
 
 Go와 Windows 네이티브 런타임이 준비된 개발 PC에서 Windows ZIP을 만든다.

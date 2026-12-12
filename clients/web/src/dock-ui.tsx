@@ -1,5 +1,6 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type MouseEvent, type PointerEvent } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentType, type CSSProperties, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useOpticalControls } from "./glass";
+import { GlassLayer } from "./components/liquid-glass/glass-layer";
 import { Icon } from "./design";
 import { sessionEase } from "./session-drawer";
 function preloadable<Props extends object>(importModule: () => Promise<{default: ComponentType<Props>}>) {
@@ -68,7 +69,8 @@ export function DockDetails({ title, note, iconOnly = false, children }: {
   }
 
   return <details className={iconOnly ? "dockDisclosure dockDisclosureMore" : "dockDisclosure"}>
-    <summary onClick={toggle} aria-label={iconOnly ? title : undefined}>
+    <summary onClick={toggle} aria-label={iconOnly ? title : undefined} data-glass-host={iconOnly ? "" : undefined}>
+      {iconOnly && <GlassLayer material="tinted" swell={false}/>}
       {iconOnly ? <Icon name="downWide" size={34}/> : <>
         <span>{title}{note && <small>{note}</small>}</span><Icon name="down" size={16}/>
       </>}
@@ -78,16 +80,18 @@ export function DockDetails({ title, note, iconOnly = false, children }: {
 }
 
 type SegmentProps<T extends string> = {
-  label: string; value: T; options: readonly (readonly [T, string])[]; change: (next: T) => void;
+  label: string; value: T; options: readonly (readonly [value: T, label: string, icon?: ComponentProps<typeof Icon>["name"]])[]; change: (next: T) => void;
 };
 
 export function Segments<T extends string>(props: SegmentProps<T>) {
   const optics = useOpticalControls();
   const [GlassTabs] = useState(tabControl.get);
-  if (!optics) return <PlainSegments {...props}/>;
-  return <Suspense fallback={<PlainSegments {...props}/>}><fieldset className="dockChoice"><legend>{props.label}</legend>
+  const className = props.options.some(([, , icon]) => icon) ? "dockChoice dockIconChoice" : "dockChoice";
+  const fallback = <PlainSegments {...props} className={className}/>;
+  if (!optics) return fallback;
+  return <Suspense fallback={fallback}><fieldset className={className}><legend>{props.label}</legend>
     <GlassTabs className="glassSegments" size="lg" aria-label={props.label} value={props.value}
-      options={props.options.map(([value, label]) => ({value, label}))}
+      options={props.options.map(([value, label, icon]) => ({value, label, icon: icon && <Icon name={icon} size={24}/>}))}
       onValueChange={next => {
         const option = props.options.find(([value]) => value === next);
         if (option) props.change(option[0]);
@@ -95,7 +99,7 @@ export function Segments<T extends string>(props: SegmentProps<T>) {
   </fieldset></Suspense>;
 }
 
-function PlainSegments<T extends string>({ label, value, options, change }: SegmentProps<T>) {
+function PlainSegments<T extends string>({ label, value, options, change, className }: SegmentProps<T> & {className: string}) {
   const id = useId();
   const [dragIndex, setDragIndex] = useState<number>();
   const gesture = useRef<{pointer: number; x: number; y: number; index: number; dragging: boolean} | null>(null);
@@ -126,14 +130,15 @@ function PlainSegments<T extends string>({ label, value, options, change }: Segm
       change(options[index][0]);
     }
   }
-  return <fieldset className="dockChoice"><legend>{label}</legend><div className="dockSegments"
+  return <fieldset className={className}><legend>{label}</legend><div className="dockSegments"
     style={{"--segments": options.length, "--selected": dragIndex ?? selected} as CSSProperties}
     data-dragging={dragIndex !== undefined || undefined}
     onPointerDown={event => { if (event.isPrimary && event.button === 0) gesture.current = {pointer: event.pointerId, x: event.clientX, y: event.clientY, index: selected, dragging: false}; }}
     onPointerMove={move} onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
     onLostPointerCapture={event => finish(event, false)}>
     <i aria-hidden="true" className="choiceIndicator"/>
-    {options.map(([key,text]) => <label key={key}><input type="radio" name={id} checked={key === value} onChange={() => change(key)}/><span>{text}</span></label>)}
+    {options.map(([key, text, icon]) => <label key={key}><input type="radio" name={id} checked={key === value} onChange={() => change(key)}/>
+      <span>{icon && <Icon name={icon} size={24}/>} {text}</span></label>)}
   </div></fieldset>;
 }
 

@@ -28,7 +28,7 @@ export function InputPanel({
   changeCursor: (visible: boolean) => void;
 }) {
   return <>
-    <Segments label="포인터 모드" value={value.mode} options={[["auto","Auto"],["direct","터치"],["game","게임"],["view","보기 전용"]]} change={mode => change({...value,mode})}/>
+    <Segments label="포인터 모드" value={value.mode} options={[["auto","Auto","pointer"],["direct","터치","touch"],["game","게임","gamepad"],["view","보기 전용","eye"]]} change={mode => change({...value,mode})}/>
     <SlidingToggle label={cursorLabel} checked={cursorVisible} disabled={cursorLocked} change={changeCursor}/>
     {value.mode === "game" && <ScrubField label="터치 시점 감도" unit="%" value={Math.round(value.sensitivity * 100)} min={50} max={300} step={5}
       change={percent => change({...value,sensitivity:percent / 100})}/>}

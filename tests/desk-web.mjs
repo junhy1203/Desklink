@@ -22,8 +22,10 @@ const nativeMouse = process.env.DESK_TEST_NATIVE_MOUSE;
 const surfaceMouse = process.env.DESK_TEST_SURFACE_MOUSE === "1";
 const autoPointer = process.env.DESK_TEST_AUTO_POINTER === "1";
 const sessionUI = process.env.DESK_TEST_SESSION_UI === "1";
+const powerFlow = process.env.DESK_TEST_POWER_FLOW;
 const noWebGL = process.env.DESK_TEST_NO_WEBGL === "1";
 const captureDirectory = process.env.DESK_TEST_CAPTURE_DIR;
+const viewerPolicy = "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 const disclosure = (scope, title) => scope.locator(`summary[aria-label="${title}"]`).or(scope.locator("summary").filter({hasText:title}));
 const segment = (scope, name) => scope.getByRole("group", {name:"세션 도구", exact:true}).getByRole("radio", {name, exact:true});
 const slider = (scope, name) => scope.getByRole("slider", {name, exact:true});
@@ -225,6 +227,7 @@ try {
   const digest = v => createHash("sha256").update(v).digest("base64url");
   const strip = sdp => sdp.replace(/^a=(?:candidate:[^\r\n]*|end-of-candidates)\r?\n/gm,"");
   let loggedIn = false, challenge, answer, exchanges = 0, trickled = 0, takeoverRequests = 0;
+  let bootProbes = 0;
   const transientStates = iceFailure || approvalResult ? [503] : [503, 429, 500, 408];
   let retryAllowedAt = 0;
   let answerSent = false;
@@ -256,11 +259,20 @@ try {
       }
       if (pathname === (remote ? "/api/auth/session" : "/api/desk-auth/session"))
         return ok(loggedIn ? {user:{email:"viewer@example.invalid"},csrf:"test-csrf"} : {user:null});
+      if (pathname === (remote ? "/api/auth/logout" : "/api/desk-auth/logout")) {
+        assert.equal(req.method(), "POST");
+        assert.equal(req.headers()["x-multiserver-csrf"], "test-csrf");
+        loggedIn = false;
+        return ok({ok:true});
+      }
       if (pathname === "/desklink-downloads/Desklink.apk") return route.fulfill({status:404});
       if (!pathname.startsWith("/api/")) {
         const name = pathname === "/" ? "index.html" : pathname.slice(1);
         assert.match(name,/^(?:index\.html|assets\/[\w.-]+)$/);
-        return route.fulfill({path:fileURLToPath(new URL(name,dist))});
+        return route.fulfill({
+          path:fileURLToPath(new URL(name,dist)),
+          headers:name === "index.html" ? {"content-security-policy":viewerPolicy} : undefined,
+        });
       }
       assert.equal(req.headers()["x-multiserver-csrf"],"test-csrf");
       const b = req.postDataJSON();
@@ -269,17 +281,29 @@ try {
           {id:device,name:"ICE test PC",online:true,allowKeyless:true},
           {id:"legacy",name:"Legacy host",online:true,allowKeyless:false},
         ]});
-        case "ice-config": return ok({iceServers:[]});
+        case "ice-config":
+          if (powerFlow && takeoverRequests === 1) {
+            bootProbes++;
+            if (bootProbes === 1)
+              return route.fulfill({status:404,json:{error:{code:"not-found",message:"PC가 시작 중입니다."}}});
+            if (bootProbes === 2)
+              return route.fulfill({status:500,json:{error:{code:"internal",message:"호스트에 연결할 수 없습니다."}}});
+          }
+          return ok({iceServers:[]});
         case "offer": {
           assert.equal(b.device, device);
           assert.equal(b.offer.SDP.type,"offer");
           assert.equal(b.offer.trickle,true);
           const {sdp: offerSdp} = b.offer.SDP;
           assert.match(offerSdp, /^v=0\r\n/);
-          if (!b.replace && !b.mode) {
+          const afterRestart = powerFlow && takeoverRequests > 0;
+          if (!afterRestart && !b.replace && !b.mode) {
             return route.fulfill({status:409,json:{error:{code:"already-exists",replaceSession:"active-session",canView:true,canJoin:sharedInput}}});
           }
-          if (watchOnly || sharedInput) {
+          if (afterRestart) {
+            assert.equal(b.replace, undefined);
+            assert.equal(b.mode, undefined);
+          } else if (watchOnly || sharedInput) {
             assert.equal(b.mode,sharedInput ? "join" : "view");
             assert.equal(b.replace,undefined);
           } else {
@@ -294,6 +318,8 @@ try {
           }
           assert.doesNotMatch(offerSdp,/^a=(?:candidate:|end-of-candidates)/m);
           const sdp = await host.evaluate(async ({sdp, sessionUI, sharedInput}) => {
+            clearInterval(window.paintTimer);
+            window.hostPeer?.close();
             const pc = window.hostPeer = new RTCPeerConnection();
             window.candidates = [];
             pc.onicecandidate = e => {if(e.candidate) window.candidates.push(e.candidate.toJSON());};
@@ -303,7 +329,11 @@ try {
             pc.ondatachannel = ({channel}) => {
               if(channel.label==="control"){
                 window.control=channel;channel.binaryType="arraybuffer";
-                channel.onmessage=e=>{const v=new DataView(e.data);window.ops.push([v.getUint8(1),v.getInt32(8,true),v.getUint8(2),v.getInt32(12,true)]);};
+                channel.onmessage=e=>{
+                  if (!(e.data instanceof ArrayBuffer)) return;
+                  const v=new DataView(e.data);
+                  window.ops.push([v.getUint8(1),v.getInt32(8,true),v.getUint8(2),v.getInt32(12,true)]);
+                };
               } else if(channel.label==="motion"){
                 window.pointerMoves=[];channel.binaryType="arraybuffer";
                 channel.onmessage=e=>{const v=new DataView(e.data);window.pointerMoves.push([v.getInt32(8,true),v.getInt32(12,true)]);};
@@ -368,10 +398,10 @@ try {
             return answer.sdp;
           },{sdp:offerSdp, sessionUI, sharedInput});
           answer = {type:"answer",sdp:strip(sdp)};
-          return ok({session:"only-session"});
+          return ok({session:afterRestart ? "restarted-session" : "only-session"});
         }
         case "state": {
-          assert.equal(b.session,"only-session");
+          assert.equal(b.session,takeoverRequests > 1 && powerFlow ? "restarted-session" : "only-session");
           assert.ok(performance.now() >= retryAllowedAt, "state retried before Retry-After elapsed");
           if (transientStates.length) {
             const status = transientStates.shift();
@@ -404,55 +434,49 @@ try {
   if (!autoPointer) await page.addInitScript(mode => {
     if (!localStorage.getItem("desklink.input"))
       localStorage.setItem("desklink.input", JSON.stringify({mode}));
-  }, sessionUI ? "pad" : "direct");
+  }, "direct");
+  if (sessionUI) await page.addInitScript(() => {
+    if (sessionStorage.getItem("desklink.test.sessionQuality")) return;
+    sessionStorage.setItem("desklink.test.sessionQuality", "1");
+    const quality = JSON.parse(localStorage.getItem("desklink.quality") || "{}");
+    localStorage.setItem("desklink.quality", JSON.stringify({ ...quality, fps: 55 }));
+  });
   await page.goto(entry+"/#link=pair-fixture&name=Desktop");
-  await page.getByRole("button",{name:"Google로 로그인"}).click();
-  await page.locator(".deskEmail").waitFor();
-  assert.equal(await page.locator(".deskEmail").textContent(),"viewer@example.invalid");
+  const loginButton = page.getByRole("button",{name:"Google로 로그인"});
+  await loginButton.waitFor();
+  assert.equal(await page.getByRole("navigation", {name:"작업 공간"}).count(), 0);
+  assert.equal(await page.getByRole("button", {name:"기기 등록", exact:true}).count(), 0);
+  await loginButton.click();
+  await page.getByLabel("계정 프로필", {exact:true}).click();
+  await page.getByRole("heading", {name:"viewer@example.invalid", exact:true}).waitFor();
+  await page.keyboard.press("Escape");
   assert.equal(new URL(page.url()).hash,"#link=pair-fixture&name=Desktop");
   assert.equal(new URL(page.url()).search,"");
   assert.equal(exchanges,1);
   const deviceRow = name => page.getByRole("article", {name, exact:true});
   const connectButton = deviceRow("ICE test PC").getByRole("button", {name:"연결", exact:true});
+  assert.equal(await connectButton.evaluate(button => getComputedStyle(button).position), "relative");
   const dashboardNavigation = page.getByRole("navigation", {name:"작업 공간", exact:true});
-  const preferenceNavigation = page.getByRole("navigation", {name:"설정 분류", exact:true});
-  const preferences = page.locator(".settingsLeaf");
   if (autoPointer) {
-    await dashboardNavigation.getByRole("button", {name:"설정", exact:true}).click();
-    await preferenceNavigation.getByRole("button", {name:"입력", exact:true}).click();
-    const modes = preferences.getByRole("group", {name:"포인터 모드", exact:true});
-    assert.equal(await modes.getByRole("radio", {name:"Auto", exact:true}).isChecked(), true);
-    assert.equal(await modes.getByRole("radio").first().isChecked(), true);
-    const cursor = preferences.getByRole("switch", {name:"커서 표시", exact:true});
-    if (await cursor.getAttribute("aria-checked") !== "true") await cursor.click();
     assert.equal(await page.evaluate(() => localStorage.getItem("desklink.input")), null);
-    await dashboardNavigation.getByRole("button", {name:"내 컴퓨터", exact:true}).click();
   }
   if (sessionUI) {
     await page.setViewportSize({width:1120,height:720});
-    const search = page.getByRole("searchbox", {name:"기기 검색", exact:true});
-    await search.fill("Legacy");
-    await deviceRow("Legacy host").waitFor();
-    assert.equal(await deviceRow("ICE test PC").count(), 0);
-    await search.clear();
+    assert.equal(await page.getByRole("searchbox", {name:"기기 검색", exact:true}).count(), 0);
+    await page.getByRole("button", {name:"새로고침", exact:true}).click();
     const otherActions = deviceRow("ICE test PC").getByLabel("ICE test PC 더보기", {exact:true});
     const forget = page.getByRole("button", {name:"등록 해제", exact:true});
     await otherActions.click();
     await forget.waitFor();
     await page.keyboard.press("Escape");
     await forget.waitFor({state:"hidden"});
-    await dashboardNavigation.getByRole("button", {name:"설정", exact:true}).click();
-    await preferenceNavigation.getByRole("button", {name:"외관", exact:true}).click();
+    await dashboardNavigation.getByRole("radio", {name:"설정", exact:true}).click();
+    const preferences = page.locator(".viewerAppearance");
     await preferences.getByRole("radio", {name:"라이트", exact:true}).click();
     assert.equal(await page.evaluate(() => localStorage.getItem("desklink.theme")), "light");
-    await preferenceNavigation.getByRole("button", {name:"디스플레이 및 영상", exact:true}).click();
-    await adjustSlider(slider(preferences, "프레임 상한"), 55, 5);
-    await preferenceNavigation.getByRole("button", {name:"입력", exact:true}).click();
-    const modes = preferences.getByRole("group", {name:"포인터 모드", exact:true});
-    assert.equal(await modes.getByRole("radio", {name:"게임", exact:true}).isChecked(), true);
-    assert.equal(await modes.getByRole("radio", {name:"커서", exact:true}).count(), 0);
-    await modes.getByRole("radio", {name:"터치", exact:true}).click();
-    await dashboardNavigation.getByRole("button", {name:"내 컴퓨터", exact:true}).click();
+    assert.equal(await page.getByRole("slider", {name:"프레임 상한", exact:true}).count(), 0);
+    assert.equal(await page.getByRole("group", {name:"포인터 모드", exact:true}).count(), 0);
+    await dashboardNavigation.getByRole("radio", {name:"내 컴퓨터", exact:true}).click();
     await page.evaluate(async () => {
       const audio = new AudioContext();
       const output = audio.createMediaStreamDestination();
@@ -472,14 +496,17 @@ try {
   assert.equal(await legacyDevice.getByText(/호스트 업데이트 필요/).isVisible(), true);
   assert.equal(await page.locator(".deviceArtwork").count(), 0);
   await connectButton.click();
-  const conflict = page.getByRole("dialog",{name:"기존 연결"});
+  const conflict = page.getByRole("dialog",{name:"이미 연결된 PC입니다"});
+  const connectionError = page.locator(".connectionResult");
   await conflict.getByRole("button",{name:"함께 보기",exact:true}).waitFor();
-  await conflict.getByRole("button",{name:"취소",exact:true}).click();
-  await page.locator(".deskFeedback").getByText("이 PC에서 다른 연결을 사용 중입니다.",{exact:true}).waitFor();
+  await conflict.getByRole("list",{name:"연결 단계"}).getByText("다른 기기가 이 PC에 연결 중입니다.").waitFor();
+  await conflict.getByRole("button",{name:"연결 취소",exact:true}).click();
+  await connectButton.waitFor();
+  assert.equal(await connectionError.count(), 0);
   assert.equal(takeoverRequests,0);
   const closedRequest = (iceFailure || approvalResult) && page.waitForRequest(req => req.url() === entry+"/api/desklink/close");
   await connectButton.click();
-  await conflict.getByRole("button",{name:sharedInput?"함께 제어":watchOnly?"함께 보기":"기존 연결 종료 후 연결",exact:true}).click();
+  await conflict.getByRole("button",{name:sharedInput?"함께 제어":watchOnly?"함께 보기":"이 기기로 전환",exact:true}).click();
   if (approvalResult) {
     const messages = {
       "viewer-key": /호스트가 계정 연결을 확인하지 못했습니다/,
@@ -491,22 +518,74 @@ try {
       await page.locator(".connectStatus").getByText("호스트 응답 대기 중",{exact:true}).waitFor();
       await page.clock.fastForward(61_000);
     }
-    await page.locator(".deskFeedback").getByText(messages[approvalResult]).waitFor();
+    await connectionError.getByText(messages[approvalResult]).waitFor();
+    await connectionError.getByRole("button",{name:"닫기",exact:true}).click();
     assert.equal((await closedRequest).postDataJSON().session,"only-session");
     assert.equal(errors.length,0,errors[0]?.stack);
     console.log(`PASS approval wait outcome ${approvalResult} and session cleanup`);
+  } else if (powerFlow) {
+    const menu = page.getByRole("button",{name:"세션 설정",exact:true});
+    const boot = page.getByRole("dialog",{name:"PC 다시 시작",exact:true});
+    async function power(label, code) {
+      await menu.click();
+      await page.getByRole("button",{name:`호스트 ${label}`,exact:true}).click();
+      const started = performance.now();
+      await page.getByRole("slider",{name:`밀어서 ${label}`,exact:true}).press("End");
+      await host.waitForFunction(command => window.ops.some(([op, value]) => op === 11 && value === command),code);
+      assert.ok(performance.now() - started >= 3450);
+    }
+    await power("다시 시작",1);
+    await page.locator('.connectionExit[data-kind="restart"]').getByText("PC 다시 시작 중").waitFor();
+    await boot.getByText("Windows 부팅 및 Desklink 시작 대기 중",{exact:true}).waitFor();
+    assert.equal(await host.evaluate(() => window.control.readyState), "open");
+    assert.equal(await connectButton.isVisible(), false);
+    if (powerFlow === "cancel") {
+      await boot.getByRole("button",{name:"연결 취소",exact:true}).click();
+      await connectButton.waitFor();
+      assert.equal(takeoverRequests,1);
+      assert.equal(bootProbes,0);
+    } else {
+      const failedProbe = page.waitForResponse(response =>
+        response.url() === entry + "/api/desklink/ice-config" && response.status() === 500);
+      await host.evaluate(() => window.control.close());
+      await failedProbe;
+      await boot.getByText("Windows 부팅 및 Desklink 시작 대기 중",{exact:true}).waitFor();
+      assert.equal(await connectionError.count(), 0);
+      await host.waitForFunction(() => window.control?.readyState === "open");
+      await page.waitForFunction(() => document.querySelector("video")?.videoWidth > 0);
+      assert.equal(bootProbes,3);
+      assert.equal(takeoverRequests,2);
+      await power("종료",2);
+      await page.locator('.connectionExit[data-kind="shutdown"]').getByText("PC 종료 중").waitFor();
+      await host.evaluate(() => window.control.close());
+      await connectButton.waitFor();
+    }
+    assert.equal(await connectionError.count(), 0);
+    assert.equal(errors.length,0,errors[0]?.stack);
+    console.log(`PASS power transition and ${powerFlow === "cancel" ? "canceled boot wait" : "automatic reconnect after offline response and shutdown"}`);
   } else if (accountOnly) {
     await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
     await page.waitForFunction(() => document.querySelector("video")?.videoWidth > 0);
     assert.ok(trickled>0);
     assert.equal(takeoverRequests,1);
     assert.equal(await page.getByLabel("뷰어 연결 키",{exact:true}).count(),0);
+    await page.getByRole("button", {name:"세션 설정", exact:true}).click();
+    await page.getByRole("button", {name:"연결 종료", exact:true}).click();
+    await page.locator('.connectionExit[data-kind="disconnect"]').getByText("연결이 종료되었습니다").waitFor();
+    await page.getByLabel("계정 프로필", {exact:true}).click();
+    await page.getByRole("button", {name:"로그아웃", exact:true}).click();
+    await loginButton.waitFor();
+    assert.equal(loggedIn,false);
+    assert.equal(await dashboardNavigation.count(),0);
     assert.equal(errors.length,0,errors[0]?.stack);
     console.log(`PASS account-only ${watchOnly ? "view" : "control"} connection and trickle WebRTC`);
   } else if (iceFailure) {
-    await page.locator(".connectStatus").getByText("호스트 응답 수신 · 네트워크 연결 중",{exact:true}).waitFor();
-    if (iceFailure === "timeout") await page.clock.fastForward(26_000);
-    await page.locator(".deskFeedback").getByText(/TURN 중계가 설정되어 있지 않습니다/).waitFor();
+    if (iceFailure === "timeout") {
+      await page.locator(".connectStatus").getByText("호스트 응답 수신 · 네트워크 연결 중",{exact:true}).waitFor();
+      await page.clock.fastForward(26_000);
+    }
+    await connectionError.getByText(/TURN 중계가 설정되어 있지 않습니다/).waitFor();
+    await connectionError.getByRole("button",{name:"닫기",exact:true}).click();
     await connectButton.waitFor();
     assert.equal((await closedRequest).postDataJSON().session,"only-session");
     assert.equal(errors.length,0,errors[0]?.stack);
@@ -589,7 +668,9 @@ try {
     await menu.click();
     await segment(drawer, "입력").click();
     assert.equal(await drawer.getByRole("radio", {name:"Auto", exact:true}).isChecked(), true);
-    assert.equal(await drawer.getByRole("switch", {name:"커서 표시", exact:true}).getAttribute("aria-checked"), "true");
+    const cursorSwitch = drawer.getByRole("switch", {name:"커서 표시", exact:true});
+    if (await cursorSwitch.getAttribute("aria-checked") !== "true") await cursorSwitch.click();
+    assert.equal(await cursorSwitch.getAttribute("aria-checked"), "true");
     if (captureDirectory) {
       await mkdir(captureDirectory, {recursive:true});
       await drawer.getByRole("radio", {name:"Auto", exact:true}).scrollIntoViewIfNeeded();
@@ -794,13 +875,24 @@ try {
     const opening = await drawer.evaluate(panel => {
       const animations = panel.getAnimations();
       if (animations.length !== 1) return {animations: animations.length};
-      animations[0].currentTime = 100;
+      const animation = animations[0];
+      const duration = animation.effect.getComputedTiming().duration;
+      animation.currentTime = duration;
+      const collapsed = panel.getBoundingClientRect();
+      const anchor = panel.closest(".stage").querySelector(".menuBall .sessionLens").getBoundingClientRect();
+      const anchorOffset = Math.hypot(collapsed.left + collapsed.width / 2 - anchor.left - anchor.width / 2,
+        collapsed.top + collapsed.height / 2 - anchor.top - anchor.height / 2);
+      animation.currentTime = duration / 2;
       const nav = panel.querySelector(".dockNav");
       const {width, height} = nav.getBoundingClientRect();
-      return {animations: 1, widthDelta: Math.abs(width - nav.offsetWidth), heightDelta: Math.abs(height - nav.offsetHeight)};
+      const style = getComputedStyle(panel);
+      return {animations: 1, duration, anchorOffset, scalesContent: width < nav.offsetWidth && height < nav.offsetHeight,
+        clipPath: style.clipPath, backdrop: style.backdropFilter};
     });
     assert.equal(opening.animations, 1);
-    assert.ok(opening.widthDelta <= 1 && opening.heightDelta <= 1, JSON.stringify(opening));
+    assert.ok(opening.duration <= 320 && opening.anchorOffset < 1 && opening.scalesContent, JSON.stringify(opening));
+    assert.equal(opening.clipPath, "none");
+    assert.equal(opening.backdrop, "none");
     await host.waitForFunction(index => window.ops.slice(index).some(([op]) => op === 5), beforeOpen);
     await page.keyboard.up("w");
     const beforeSettings = await host.evaluate(() => window.ops.length);
@@ -843,8 +935,11 @@ try {
     const disconnect = header.getByRole("button", {name:"연결 종료", exact:true});
     await disconnect.waitFor();
     const buttons = await header.locator(".dockHeaderActions button").evaluateAll(elements => elements.map(button => {
-      const {width, height, borderRadius, backgroundColor} = getComputedStyle(button);
-      return {name: button.getAttribute("aria-label"), width, height, borderRadius, backgroundColor};
+      const style = getComputedStyle(button);
+      const {width, height, borderRadius, backgroundColor} = style;
+      const strength = style.getPropertyValue("--dock-button-strength").trim();
+      const glass = button.hasAttribute("data-glass-ready") && !!button.querySelector("canvas");
+      return {name: button.getAttribute("aria-label"), width, height, borderRadius, backgroundColor, strength, glass};
     }));
     assert.ok(buttons.every(({width, height, borderRadius}) => width === buttons[0].width &&
       height === width && borderRadius === "50%"), JSON.stringify(buttons));
@@ -852,7 +947,10 @@ try {
     assert.ok(await header.evaluate(element => element.offsetHeight <= 130 &&
       element.querySelector(".dockMediaActions").getBoundingClientRect().top >=
         element.querySelector(".dockHeaderIntro").getBoundingClientRect().bottom));
-    for (const {backgroundColor} of buttons.slice(4, 7)) assert.match(backgroundColor, /0\.88\)?$/);
+    for (const {backgroundColor, strength, glass} of buttons.slice(4, 7)) {
+      assert.equal(strength,"88%");
+      if (!glass) assert.match(backgroundColor, /0\.88\)?$/);
+    }
     await disconnect.hover();
     assert.equal(await disconnect.evaluate(button => getComputedStyle(button).backgroundColor), buttons[6].backgroundColor);
     const themeButton = header.getByRole("button", {name:"화면 테마 전환", exact:true});
@@ -867,7 +965,8 @@ try {
     await themeFade;
     await panelBounds();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), "dark");
-    await page.waitForFunction(() => getComputedStyle(document.querySelector(".dockDisconnect")).backgroundColor.endsWith("/ 0.6)"));
+    await page.waitForFunction(() =>
+      getComputedStyle(document.querySelector(".dockDisconnect")).getPropertyValue("--dock-button-bg").includes("60%"));
     await themeButton.click();
     await panelBounds();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), "light");
@@ -880,8 +979,12 @@ try {
     const monitor = drawer.getByRole("button", {name:"모니터 1", exact:true});
     await monitor.waitFor();
     assert.equal(await monitor.getAttribute("aria-pressed"), "true");
-    assert.equal(await monitor.evaluate(element => getComputedStyle(element).backgroundColor), "rgb(105, 200, 255)");
-    assert.equal(await drawer.locator(".dockNav :is([data-glass-highlight], .choiceIndicator)").evaluate(element => getComputedStyle(element).backgroundColor), "rgb(105, 200, 255)");
+    const highlightColor = await drawer.evaluate(element => {
+      const hex = getComputedStyle(element).getPropertyValue("--desk-glass-highlight").trim();
+      return `rgb(${Array.from(hex.slice(1).matchAll(/../g), ([channel]) => parseInt(channel, 16)).join(", ")})`;
+    });
+    assert.equal(await monitor.evaluate(element => getComputedStyle(element).backgroundColor), highlightColor);
+    assert.equal(await drawer.locator(".dockNav :is([data-glass-highlight], .choiceIndicator)").evaluate(element => getComputedStyle(element).backgroundColor), highlightColor);
     assert.ok(await monitor.evaluate(element => Math.abs(element.offsetWidth / element.offsetHeight - 16/9) < .06));
     for (const name of ["출력할 모니터", "목록 새로고침", "호스트 화면 해상도", "모니터 1 제거"]) {
       assert.equal(await drawer.getByText(name, {exact:true}).count(), 0);
@@ -905,7 +1008,7 @@ try {
     const fpsRow = drawer.locator(".rangeRow").filter({has:slider(page, "프레임 상한")});
     assert.deepEqual(await fpsRow.locator(".rangeLimits span").allTextContents(), ["15", "120"]);
     assert.equal(await fpsRow.locator(".rangeReadout small").textContent(), "FPS");
-    assert.equal(await drawer.evaluate(element => getComputedStyle(element).getPropertyValue("--dock-accent").trim()), "#69c8ff");
+    assert.equal(await drawer.evaluate(element => getComputedStyle(element).getPropertyValue("--dock-accent").trim()), "#a9c3d3");
     assert.equal(await disclosure(drawer, "전송 품질").count(), 0);
     const qualityDetails = disclosure(drawer, "고급 영상 설정");
     assert.equal((await qualityDetails.textContent()).trim(), "");
@@ -1140,23 +1243,15 @@ try {
     await page.mouse.move(track.x + track.width - 2, centerY, {steps:12});
     await page.waitForFunction(() => document.querySelector(".dockPowerSlide")?.getAttribute("aria-valuetext") === "손을 놓으세요");
     assert.equal(await countdown.count(), 0);
-    const started = performance.now();
     await page.mouse.up();
     await countdown.waitFor();
     assert.equal(await countdown.locator("span").evaluate(element => getComputedStyle(element).animationDuration), "3.5s");
+    await powerDialog.getByRole("button", {name:"전원 확인 닫기", exact:true}).click();
+    await powerDialog.waitFor({state:"detached"});
     assert.equal(await host.evaluate(() => window.ops.some(([op]) => op === 11)), false);
-    await host.waitForFunction(() => window.ops.some(([op, command]) => op === 11 && command === 1));
-    assert.ok(performance.now() - started >= 3450);
-    await powerDialog.waitFor({state:"detached"});
-    assert.equal(await host.evaluate(() => window.ops.filter(([op]) => op === 11).length), 1);
-    await shutdown.click();
-    await powerDialog.getByRole("slider", {name:"밀어서 종료", exact:true}).press("End");
-    await countdown.waitFor();
-    await host.waitForFunction(() => window.ops.some(([op, command]) => op === 11 && command === 2));
-    await powerDialog.waitFor({state:"detached"});
     await header.getByRole("button", {name:"닫기", exact:true}).click();
     await drawer.waitFor({state:"detached"});
-    console.log("PASS inline power countdown, cancellation, focus restoration, and isolated power packets");
+    console.log("PASS inline power countdown, cancellation, and focus restoration");
 
     await page.emulateMedia({reducedMotion:"reduce"});
     await menu.click();
@@ -1213,21 +1308,19 @@ try {
     console.log("PASS reduced motion and disconnect from the popup header");
 
     await page.reload();
-    await dashboardNavigation.getByRole("button", {name:"설정", exact:true}).click();
-    await preferenceNavigation.getByRole("button", {name:"디스플레이 및 영상", exact:true}).click();
-    assert.equal(await slider(preferences, "목표 비트레이트").inputValue(), "30");
-    assert.equal(await slider(preferences, "프레임 상한").inputValue(), "50");
-    await disclosure(preferences, "고급 영상 설정").click();
-    assert.equal(await preferences.getByRole("slider", {name:"인코더 프리셋", exact:true}).inputValue(), "3");
-    await preferenceNavigation.getByRole("button", {name:"입력", exact:true}).click();
-    assert.equal(await preferences.getByRole("radio", {name:"터치", exact:true}).isChecked(), true);
-    assert.equal(await preferences.getByRole("switch", {name:"호스트 커서 표시", exact:true}).isDisabled(), true);
-    await preferences.getByRole("radio", {name:"게임", exact:true}).click();
-    assert.equal(await slider(preferences, "터치 시점 감도").inputValue(), "150");
-    await preferenceNavigation.getByRole("button", {name:"외관", exact:true}).click();
-    assert.equal(await preferences.getByRole("radio", {name:"라이트", exact:true}).isChecked(), true);
+    await dashboardNavigation.getByRole("radio", {name:"설정", exact:true}).click();
+    assert.equal(await page.locator(".viewerAppearance").getByRole("radio", {name:"라이트", exact:true}).isChecked(), true);
+    const saved = await page.evaluate(() => ({
+      quality: JSON.parse(localStorage.getItem("desklink.quality")),
+      input: JSON.parse(localStorage.getItem("desklink.input")),
+    }));
+    assert.equal(saved.quality.mbps, 30);
+    assert.equal(saved.quality.fps, 50);
+    assert.equal(saved.quality.preset, 3);
+    assert.equal(saved.input.mode, "direct");
+    assert.equal(saved.input.sensitivity, 1.5);
     assert.equal(errors.length, 0, errors[0]?.stack);
-    console.log("PASS shared dashboard and session settings with video and input reload persistence");
+    console.log("PASS theme and session settings reload persistence");
   } else {
   await host.waitForFunction(()=>window.control?.readyState==="open",null,{timeout:15000});
   assert.ok(trickled>0);
@@ -1242,6 +1335,22 @@ try {
   await page.waitForFunction(() => Math.abs(document.querySelector("video").clientHeight - 216) <= 1);
   await host.evaluate(() => {window.ops=[];});
   const virtualKeyboard = page.getByRole("region", {name:"가상 키보드", exact:true});
+  const keyboardHeight = virtualKeyboard.getByRole("slider", {name:"키보드 높이",exact:true});
+  await keyboardHeight.press("ArrowUp");
+  assert.equal(await keyboardHeight.getAttribute("aria-valuenow"),"42");
+  await page.waitForFunction(() => Math.abs(document.querySelector("video").clientHeight - 209) <= 1);
+  await keyboardHeight.press("ArrowDown");
+  await page.waitForFunction(() => Math.abs(document.querySelector("video").clientHeight - 216) <= 1);
+  const resizeGrip = await keyboardHeight.boundingBox();
+  const gripX = resizeGrip.x + resizeGrip.width / 2, gripY = resizeGrip.y + resizeGrip.height / 2;
+  await page.mouse.move(gripX,gripY);
+  await page.mouse.down();
+  await page.mouse.move(gripX,gripY - 36,{steps:6});
+  assert.equal(await keyboardHeight.getAttribute("aria-valuenow"),"50");
+  await page.waitForFunction(() => Math.abs(document.querySelector("video").clientHeight - 180) <= 1);
+  await page.mouse.move(gripX,gripY,{steps:6});
+  await page.mouse.up();
+  assert.equal(await keyboardHeight.getAttribute("aria-valuenow"),"40");
   const digitLegends = virtualKeyboard.locator('[data-key="Digit1"] .pairedKeyLegends');
   assert.deepEqual(await digitLegends.locator("span").allTextContents(), ["1", "!"]);
   assert.equal(await digitLegends.locator('[data-active="true"]').textContent(), "1");
@@ -1618,6 +1727,18 @@ try {
   await page.evaluate(() => Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined}));
   await disclosure(drawer, "클립보드 전송").click();
   const clipText=drawer.getByRole("textbox",{name:"클립보드 텍스트"});
+  const videoSurface = page.getByLabel("원격 데스크톱", {exact:true});
+  for (const surface of [videoSurface, drawer.locator(".dockIdentity h2")]) {
+    assert.equal(await surface.evaluate(element => getComputedStyle(element).userSelect), "none");
+    assert.equal(await surface.evaluate(element => element.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true,
+    }))), false);
+  }
+  assert.equal(await clipText.evaluate(element => getComputedStyle(element).userSelect), "text");
+  assert.equal(await clipText.evaluate(element => element.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true,
+  }))), true);
+  console.log("PASS session selection suppression preserves the clipboard text menu");
   await drawer.getByRole("button",{name:"Windows에서 가져오기"}).click();
   await page.waitForFunction(el=>el.value==="Windows 한글",await clipText.elementHandle());
   await clipText.fill("수신기 한글\n다음 줄");

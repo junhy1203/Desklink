@@ -9,7 +9,7 @@
 .hostRoutes button {position:relative;z-index:1;gap:11px;height:44px;border:0;background:transparent;text-align:start;font-size:15px;color:var(--muted);font-weight:550}
 .hostRoutes button:not(:disabled):hover {background:color-mix(in srgb,var(--ink) 6%,transparent)}
 .hostRoutes button[aria-current] {color:var(--ink);font-weight:690}.hostRoutes button[aria-current] svg {color:var(--accent)}
-.hostRouteIndicator {position:absolute;isolation:isolate;inset:0 0 auto;height:44px;z-index:0;border:1px solid var(--line);border-radius:11px;background:var(--select);transform:translateY(calc(var(--route)*48px));transition:transform 250ms cubic-bezier(.2,.9,.23,1.07);pointer-events:none}
+.hostRouteIndicator {position:absolute;isolation:isolate;inset:0 0 auto;height:44px;z-index:0;border:1px solid var(--line);border-radius:11px;background:var(--desk-glass-highlight);transform:translateY(calc(var(--route)*48px));transition:transform 250ms cubic-bezier(.2,.9,.23,1.07);pointer-events:none}
 .hostRouteIndicator::after {content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid color-mix(in srgb,var(--ink) 22%,transparent)}
 .railPlatform {gap:8px;margin-top:auto;padding:12px 8px 0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
 .hostContent {width:100%;max-width:1280px;min-width:0;padding:clamp(18px,3vw,38px);margin:0 auto}

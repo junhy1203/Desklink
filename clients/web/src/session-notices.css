@@ -87,7 +87,6 @@
 .imeSelectionClip { z-index: 1; overflow: clip; }
 
 .imeSelection {
-  --glass-tint: #2486ff;
   position: absolute;
   isolation: isolate;
   inset: var(--selection-inset) auto auto var(--selection-inset);
@@ -95,8 +94,7 @@
   height: var(--selection-height);
   border-radius: 999px;
   clip-path: inset(0 round 999px);
-  background: #2486ffcc;
-  background: color-mix(in srgb, var(--glass-tint) 80%, transparent);
+  background: #3c4c58;
   transform: translateX(var(--ime-selection-offset));
 }
 
@@ -129,7 +127,7 @@
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .imeSelection { background: #1261ca; }
+  .imeSelection { background: #3c4c58; }
 }
 
 @media (forced-colors: active) {

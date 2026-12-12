@@ -376,7 +376,7 @@ export class Session {
   constructor(
     private video: HTMLVideoElement,
     private status: (s: string) => void,
-    private end: (s: string) => void,
+    private end: (reason: string) => void,
     private stats: (m: Metrics) => void,
     private soundFailed: () => void,
     private switchState: (action: string, enabled: boolean) => void,
@@ -743,6 +743,7 @@ export class Session {
         location.host +
         "/session",
     ));
+    this.connectionTimer = window.setTimeout(() => this.close("호스트가 응답하지 않았습니다."), 60000);
     ws.onopen = () => ws.send(JSON.stringify(wireOffer()));
     ws.onmessage = async (e) => {
       try {

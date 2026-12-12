@@ -24,7 +24,7 @@ Android 서명에는 저장소의 `DESKLINK_ANDROID_KEYSTORE_BASE64`, `DESKLINK_
 
 ### Android 직접 연결
 
-Android 설치본은 [빌드 스크립트](clients/android/build.ps1)로 생성한다. `build/android/Desklink.apk`를 설치하고 홈에서 Google 계정으로 로그인하면 앱의 기기 목록으로 돌아온다. 주소를 직접 입력하려면 **설정 → 고급 연결**을 연다. 등록된 기기 목록과 Google 로그인은 Desklink 서비스에 연결하며 직접 연결은 신뢰하는 Windows 호스트 주소를 사용한다.
+Android 설치본은 [빌드 스크립트](clients/android/build.ps1)로 생성한다. 앱은 Desklink 운영 웹을 열고 Google 로그인, 클립보드, 포인터 캡처와 전체 화면을 기기 기능에 연결한다. `build/android/Desklink.apk`를 설치하고 홈에서 Google 계정으로 로그인하면 앱의 기기 목록으로 돌아온다. 주소를 직접 입력하려면 **설정 → 고급 연결**을 열고 신뢰하는 Windows 호스트 주소를 입력한다.
 
 Android Studio 가상 기기나 USB로 연결한 휴대폰에서는 Windows 호스트를 `.\infrastructure\start.ps1 -UsbMediaPort 8181`로 시작할 수 있다. 해당 기기에만 ADB reverse로 TCP 8180(페이지·초대)과 8181(영상·제어)을 각각 같은 번호의 Windows 포트로 전달한다. 앱에는 `http://127.0.0.1:8180/`을 입력한다. 이 모드에서 두 리스너는 Windows 루프백을 사용하며, 호스트 승인이 끝나야 미디어 포트가 열린다.
 

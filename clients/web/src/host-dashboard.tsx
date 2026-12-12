@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { GlassControlButton } from "./glass-control-button";
 import { service } from "./cloud";
 import { ScrubField, Segments, SlidingToggle } from "./dock-ui";
 import { Icon, Logo, ThemeSetting, useTheme } from "./design";
@@ -172,15 +173,15 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
       {page === "accounts" && <>
         {account.email && <SlidingToggle label="이 계정은 PC 승인 없이 바로 연결" description="이 Google 계정으로 로그인한 기기에서 원격 제어할 수 있습니다." checked={account.direct} disabled={!canControl}
               change={next => act(next ? "enable-direct" : "disable-direct", account.id)}/>}
-        <button className="deskButton" disabled={!canControl} onClick={() => {
+        <GlassControlButton className="deskButton" disabled={!canControl} onClick={() => {
           if (confirm((account.email || "등록 중인 계정") + "을 이 호스트에서 삭제할까요?")) void act("remove", account.id);
-        }}>계정 삭제</button>
+        }}>계정 삭제</GlassControlButton>
       </>}
     </div>) : <p>{fresh ? "이 컴퓨터에 연결할 Google 계정을 추가하세요." : "등록된 계정을 확인하는 중입니다."}</p>}
     {page === "accounts" && <p>새로 등록한 Google 계정은 이 PC에 승인 없이 연결할 수 있습니다.</p>}
     <div className="hostButtonRow">
-      <button className="deskButton" disabled={!canControl || !running} onClick={() => act("add")}>Google 계정 추가</button>
-      {page !== "accounts" && count > 0 && <button className="deskButton" onClick={() => setPage("accounts")}>계정 관리</button>}
+      <GlassControlButton className="deskButton" disabled={!canControl || !running} onClick={() => act("add")}>Google 계정 추가</GlassControlButton>
+      {page !== "accounts" && count > 0 && <GlassControlButton className="deskButton" onClick={() => setPage("accounts")}>계정 관리</GlassControlButton>}
     </div>
   </section>;
 
@@ -190,10 +191,10 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
     {state?.pending ? <>
       <p><strong>{state.viewer}</strong>에서 이 PC의 화면 보기와 마우스·키보드 제어를 요청합니다.</p>
       {state.access && <p>세션에 적용되는 권한은 클립보드 {state.access.clipboard ? "허용" : "차단"}, 호스트 설정 변경 {state.access.hostChanges ? "허용" : "차단"}입니다.</p>}
-      <div className="hostButtonRow"><button className="deskButton primary" disabled={!canControl} onClick={() => act("allow", state.request)}>허용</button>
-        <button className="deskButton" disabled={!canControl} onClick={() => act("deny", state.request)}>거절</button></div>
+      <div className="hostButtonRow"><GlassControlButton className="deskButton primary" disabled={!canControl} onClick={() => act("allow", state.request)}>허용</GlassControlButton>
+        <GlassControlButton className="deskButton" disabled={!canControl} onClick={() => act("deny", state.request)}>거절</GlassControlButton></div>
     </> : state?.active ? <div className="hostSessionRow"><strong>{state.viewer}</strong>
-      <button className="deskButton hostDanger" disabled={!canControl} onClick={() => act("stop")}>현재 연결 끊기</button></div>
+      <GlassControlButton className="deskButton hostDanger" disabled={!canControl} onClick={() => act("stop")}>현재 연결 끊기</GlassControlButton></div>
       : <p>{state ? "활성 원격 세션이 없습니다." : "호스트 상태를 확인하는 중입니다."}</p>}
   </section>;
 
@@ -202,19 +203,19 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
       <div className="hostWordmark"><Logo size={32}/><strong>Desklink</strong></div>
       <nav className="hostRoutes" aria-label="호스트 설정 메뉴" style={{"--route": pages.findIndex(([id]) => id === page)} as React.CSSProperties}>
         <i className="hostRouteIndicator" data-glass-host="" aria-hidden="true"><Lens backdrop=".hostRail"/></i>
-        {pages.map(([id,label,icon]) => <button type="button" key={id} title={label} aria-current={id === page ? "page" : undefined}
-          onClick={() => setPage(id)}><Icon name={icon} size={19}/><span>{label}</span></button>)}
+        {pages.map(([id,label,icon]) => <GlassControlButton type="button" key={id} title={label} aria-current={id === page ? "page" : undefined}
+          onClick={() => setPage(id)}><Icon name={icon} size={19}/><span>{label}</span></GlassControlButton>)}
       </nav>
       <div className="railPlatform"><Icon name="computer" size={16}/><span>Windows 호스트</span></div>
     </aside>
     <main className="hostContent">
       <header className="consoleTitle"><div><h1>{page === "home" ? state?.name || "이 컴퓨터" : sectionTitle}</h1>
         {page === "home" && state && <p>{state.os}{state.version && " · Desklink " + state.version}</p>}</div>
-        {page === "home" && <button className="deskIcon" title="호스트 다시 시작" aria-label="호스트 다시 시작" disabled={!canControl}
-          onClick={() => void changeService("host-restart")}><Icon name="refresh" size={18}/></button>}
+        {page === "home" && <GlassControlButton className="deskIcon" title="호스트 다시 시작" aria-label="호스트 다시 시작" disabled={!canControl}
+          onClick={() => void changeService("host-restart")}><Icon name="refresh" size={18}/></GlassControlButton>}
       </header>
       {closed ? <p role="status">호스트를 종료했습니다. 이 창을 닫아 주세요.</p> : <>
-        {unreachable && <p role="alert" className="consoleAlert">로컬 호스트에 연결할 수 없습니다. <button onClick={() => void refresh()}>다시 확인</button></p>}
+        {unreachable && <p role="alert" className="consoleAlert">로컬 호스트에 연결할 수 없습니다. <GlassControlButton onClick={() => void refresh()}>다시 확인</GlassControlButton></p>}
         {fresh && state?.pending && page !== "home" && sessionCard}
         {page === "home" && <>
           <section className="hostService" aria-label="호스트 연결 상태">
@@ -231,13 +232,13 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
           <section className="consoleSection"><h2>연결 환경</h2>{startupSwitch}
             <div className="consoleLine"><span>영상 전송</span><strong>{fresh ? qualityText : "확인 중"}</strong></div>
             {state?.access && <div className="consoleLine"><span>클립보드 접근</span><strong>{!fresh ? "확인 중" : state.access.clipboard ? "허용" : "차단"}</strong></div>}
-            <button className="textAction" onClick={() => setPage("settings")}>호스트 설정 열기 <Icon name="next" size={14}/></button>
+            <GlassControlButton className="textAction" onClick={() => setPage("settings")}>호스트 설정 열기 <Icon name="next" size={14}/></GlassControlButton>
           </section></div>
         </>}
         {page === "accounts" && <div className="consoleSection">{accountCard}</div>}
         {page === "settings" && <div className="consoleSettings">
           <section className="consoleSection"><h2>일반</h2>{startupSwitch}
-            <div className="consoleLine"><span>전원 및 절전</span><button className="textAction" disabled={!canControl} onClick={() => act("power-settings")}>Windows 설정 열기 <Icon name="next" size={14}/></button></div>
+            <div className="consoleLine"><span>전원 및 절전</span><GlassControlButton className="textAction" disabled={!canControl} onClick={() => act("power-settings")}>Windows 설정 열기 <Icon name="next" size={14}/></GlassControlButton></div>
           </section>
           <section className="consoleSection"><h2>영상 전송</h2>
             <fieldset className="qualityPolicy" disabled={!canControl} inert={!canControl}>
@@ -256,7 +257,7 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
               <p role="status">{!fresh ? "중계 상태 확인 중" : running ? state.relay.message : "호스트가 중지되어 있습니다."}</p>
               <p>공유기에서 UDP 49240–49247을 이 PC로 전달하고 Windows 방화벽에서 Desklink의 해당 UDP 포트를 허용하세요.</p>
               {state.relay.state === "failed" &&
-                <button className="deskButton" disabled={!canControl || !running} onClick={() => act("host-relay", "retry")}>다시 점검</button>}
+                <GlassControlButton className="deskButton" disabled={!canControl || !running} onClick={() => act("host-relay", "retry")}>다시 점검</GlassControlButton>}
             </>}
           </section>}
 
@@ -272,8 +273,8 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
           <div className="deskCardHeading"><Icon name="pulse" /><h2>연결 진단</h2></div>
           <p aria-live="polite">{unreachable ? "로컬 호스트 응답 없음" : state ? "로컬 호스트 응답 정상 · " + serviceState : "로컬 호스트 응답 확인 중"}</p>
           <div className="hostButtonRow">
-            <button className="deskButton" onClick={async () => { await refresh(); setChecked(true); }}>다시 확인</button>
-            <button className="deskButton" disabled={!canControl} onClick={() => act("logs")}>로그 보기</button>
+            <GlassControlButton className="deskButton" onClick={async () => { await refresh(); setChecked(true); }}>다시 확인</GlassControlButton>
+            <GlassControlButton className="deskButton" disabled={!canControl} onClick={() => act("logs")}>로그 보기</GlassControlButton>
           </div>
           {checked && <small>마지막 확인 결과가 위에 표시됩니다.</small>}
           {logs && <pre className="hostLogs">{logs.length ? logs.join("\n") : "이 실행의 로그가 없습니다."}</pre>}
@@ -281,10 +282,10 @@ export function Manager({ token, initialPage }: { token: string; initialPage: Ho
         {page === "about" && <section className="deskCard hostSingle">
           <h2>Desklink Windows 호스트{state?.version ? " " + state.version : ""}</h2>
           <div className="hostButtonRow">
-            <button className="deskButton primary" disabled={!canControl || !state?.canUpdate || state.updating}
-              onClick={() => act("update")}>{state?.updating ? "업데이트 확인 중…" : "업데이트"}</button>
+            <GlassControlButton className="deskButton primary" disabled={!canControl || !state?.canUpdate || state.updating}
+              onClick={() => act("update")}>{state?.updating ? "업데이트 확인 중…" : "업데이트"}</GlassControlButton>
             <a className="deskButton" href={service} target="_blank" rel="noreferrer">내 컴퓨터 열기</a>
-            <button className="deskButton hostDanger" disabled={!canControl} onClick={() => void changeService("quit")}>호스트 종료</button></div>
+            <GlassControlButton className="deskButton hostDanger" disabled={!canControl} onClick={() => void changeService("quit")}>호스트 종료</GlassControlButton></div>
           {state?.updateStatus && <p role="status">{state.updateStatus}</p>}
           {state?.canUpdate && (state.active || state.pending) && <p>업데이트를 승인하면 원격 연결이 종료됩니다.</p>}
         </section>}

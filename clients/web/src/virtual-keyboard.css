@@ -3,7 +3,7 @@
   --keyboard-motion: 240ms;
   --keyboard-ease: cubic-bezier(.2, .78, .27, 1);
 }
-.stage[data-keyboard-docked="true"] { --session-keyboard-covered: 40%; }
+.stage[data-keyboard-docked="true"] { --session-keyboard-covered: var(--keyboard-docked-height, 40%); }
 .stage[data-keyboard-controls="true"] {
   --keyboard-launch-y: clamp(calc(var(--dock-top) + 24px), var(--anchor-y, 50%),
     calc(100% - var(--session-keyboard-covered) - var(--dock-bottom) - 74px));
@@ -16,6 +16,7 @@
   overflow: clip;
   transition: bottom var(--keyboard-motion) var(--keyboard-ease);
 }
+.stage[data-keyboard-resizing] .sessionVideoSurface { transition: none; }
 .sessionKeyboardDock {
   position: absolute;
   z-index: 4;
@@ -29,8 +30,8 @@
 .keyboardTrigger {
   display: grid;
   place-items: center;
-  inline-size: 48px;
-  block-size: 48px;
+  inline-size: var(--dock-size);
+  block-size: var(--dock-size);
   padding: 0;
   border: 0;
   background: transparent;
@@ -46,35 +47,25 @@
 .keyboardOptions {
   position: absolute;
   display: grid;
-  gap: 3px;
-  inset-inline-end: calc(100% + 5px);
+  gap: 8px;
+  inset-inline-end: calc(100% + 8px);
   inset-block-end: 0;
   min-width: max-content;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: 15px;
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: 0 7px 24px #0005;
-  opacity: 0;
-  scale: .94;
-  translate: 7px 0;
-  transform-origin: right bottom;
+  --keyboard-choice-entry: 32px;
+  --keyboard-choice-bend: 20deg;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 150ms ease, translate 150ms ease, scale 150ms ease, visibility 150ms;
+  transition: visibility 220ms;
 }
 .stage[data-dock="left"] .keyboardOptions {
-  inset-inline: calc(100% + 5px) auto;
-  transform-origin: left bottom;
-  translate: -7px 0;
+  inset-inline: calc(100% + 8px) auto;
+  --keyboard-choice-entry: -32px;
+  --keyboard-choice-bend: -20deg;
 }
 .stage .keyboardOptions[data-open="true"] {
-  opacity: 1;
-  scale: 1;
-  translate: 0 0;
   visibility: visible;
   pointer-events: auto;
+  transition-delay: 0s;
 }
 .keyboardOptions button {
   display: flex;
@@ -82,11 +73,20 @@
   gap: 9px;
   padding-inline: 10px 16px;
   min-height: 44px;
-  border-color: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
   font-size: 14px;
   font-weight: 600;
   touch-action: manipulation;
+  opacity: 0;
+  translate: var(--keyboard-choice-entry) 10px;
+  scale: .48;
+  transform: perspective(200px) rotateY(var(--keyboard-choice-bend));
+  transform-origin: center;
+  transition: opacity 220ms var(--keyboard-ease), translate 220ms var(--keyboard-ease), scale 220ms var(--keyboard-ease), transform 220ms var(--keyboard-ease);
 }
+.keyboardOptions[data-open="true"] button { opacity: 1; translate: 0 0; scale: 1; transform: perspective(200px) rotateY(0deg); }
+.keyboardOptions[data-open="true"] button:first-child { transition-delay: 28ms; }
 .virtualKeyboard {
   position: absolute;
   z-index: 5;
@@ -96,8 +96,8 @@
   container-type: inline-size;
   color: var(--ink);
   background: var(--card);
-  border: 1px solid var(--line);
-  box-shadow: 0 8px 32px #0005;
+  border: 1px solid transparent;
+  box-shadow: 0 8px 28px #0005;
   visibility: hidden;
   pointer-events: none;
   user-select: none;
@@ -108,7 +108,7 @@
 }
 .virtualKeyboard[data-placement="docked"] {
   inset: auto 0 0;
-  height: 40%;
+  height: var(--keyboard-docked-height, 40%);
   padding-bottom: var(--safe-bottom);
   border-radius: 16px 16px 0 0;
   translate: 0 100%;
@@ -132,17 +132,30 @@
   scale: 1;
   transition: none;
 }
-.virtualKeyboard[data-placement="docked"][data-open="true"] {
+.virtualKeyboard[data-anchored] {
+  translate: 0 0;
+  transition: none;
+}
+.virtualKeyboard[data-anchored]:is([data-open="true"], [data-closing]) {
+  opacity: 1;
+  scale: 1;
+  translate: 0 0;
+  visibility: visible;
+  transition: none;
+}
+.virtualKeyboard:not([data-anchored])[data-placement="docked"][data-open="true"] {
   animation: keyboardSlideIn var(--keyboard-motion) var(--keyboard-ease);
 }
-.virtualKeyboard[data-placement="popup"][data-open="true"] {
+.virtualKeyboard:not([data-anchored])[data-placement="popup"][data-open="true"] {
   animation: keyboardPopIn var(--keyboard-motion) var(--keyboard-ease);
 }
 @keyframes keyboardSlideIn { from { translate: 0 100%; } }
 @keyframes keyboardPopIn { from { opacity: 0; scale: .95; translate: 0 18px; } }
 .virtualKeyboardTitle {
+  --keyboard-tool-size: clamp(28px, 4dvh, 38px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 40px 40px;
+  grid-template-columns: minmax(0, 1fr) auto repeat(2, var(--keyboard-tool-size));
+  gap: 2px;
   background: var(--surface);
   border-radius: 15px 15px 0 0;
 }
@@ -158,10 +171,12 @@
 .keyboardMove { display: grid; place-items: center; border-start-start-radius: 15px; cursor: grab; }
 .keyboardMove:active { cursor: grabbing; }
 .keyboardMove > span { width: 38px; height: 3px; border-radius: 2px; background: var(--muted); }
+.keyboardDockResize, .keyboardDockResize:active { cursor: ns-resize; }
 .keyboardTaskManager, .keyboardClose {
   display: grid;
   place-items: center;
-  height: clamp(30px, 4.5dvh, 42px);
+  height: var(--keyboard-tool-size);
+  aspect-ratio: 1;
   padding: 0;
 }
 .keyboardClose { border-start-end-radius: 15px; }
@@ -169,8 +184,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding-inline: 10px;
+  gap: 4px;
+  min-height: var(--keyboard-tool-size);
+  padding-inline: 8px;
   font-size: 12px;
   font-weight: 630;
 }
@@ -193,6 +209,10 @@
 }
 .virtualKeyRow { display: flex; gap: var(--key-gap); min-width: 0; min-height: 0; }
 .virtualKeyRow + .virtualKeyRow { padding-block-start: var(--key-gap); }
+.virtualKeyDeck > :is(.keyboardFunctionRow, .virtualKeyRow:last-child) {
+  width: calc(100% - min(9%, 72px));
+  margin-inline: auto;
+}
 .keyboardFunctionRow {
   overflow: clip;
   opacity: 0;
@@ -214,7 +234,7 @@
 }
 .splitVirtualKey .virtualKey { font-size: clamp(8px, 1.2cqw, 12px); }
 .virtualKey {
-  --key-surface: var(--surface);
+  --key-surface: color-mix(in srgb, var(--glass-tint) 90%, transparent);
   position: relative;
   isolation: isolate;
   flex: var(--key-width, 1) 1 0px;
@@ -235,6 +255,17 @@
   touch-action: none;
   transition: background-color 170ms ease-out, border-color 170ms ease-out;
 }
+.virtualKey:is([data-letter="true"], [data-key^="Digit"]) {
+  flex-grow: 1.44;
+}
+@container (max-width: 420px) {
+  .virtualKey:is([data-letter="true"], [data-key^="Digit"]) {
+    flex-grow: 1.25;
+  }
+  .virtualKeyDeck > :is(.keyboardFunctionRow, .virtualKeyRow:last-child) {
+    width: 95%;
+  }
+}
 .virtualKeyFlash {
   position: absolute;
   z-index: -1;
@@ -245,8 +276,8 @@
   pointer-events: none;
 }
 .virtualKey svg { width: min(18px, 75%); height: min(18px, 100%); }
-.virtualKey[data-utility="true"] { --key-surface: var(--select); }
-.virtualKey[data-letter="true"] { --key-surface: color-mix(in srgb, var(--surface) 84%, var(--ink)); }
+.virtualKey[data-utility="true"] { --key-surface: color-mix(in srgb, var(--desk-glass-highlight) 86%, transparent); }
+.virtualKey[data-letter="true"] { --key-surface: color-mix(in srgb, var(--glass-tint) 82%, var(--ink)); }
 .virtualKey[data-utility="true"], .keyboardFunctionRow .virtualKey {
   font-size: clamp(9px, 1.42cqw, 13px);
 }
@@ -294,12 +325,14 @@
   position: absolute;
   width: 8px;
   height: 8px;
-  border: solid var(--muted);
+  border: solid var(--line);
   border-width: 0 0 1px 1px;
   border-bottom-left-radius: 3px;
   inset: 8px auto auto 8px;
   rotate: var(--corner-rotation);
+  opacity: 0;
 }
+.keyboardCorner:is(:hover, :focus-visible)::after { opacity: 1; }
 .keyboardCorner[data-corner="nw"] { top: -5px; left: -5px; cursor: nwse-resize; --corner-rotation: 90deg; }
 .keyboardCorner[data-corner="ne"] { top: -5px; right: -5px; cursor: nesw-resize; --corner-rotation: 180deg; }
 .keyboardCorner[data-corner="sw"] { bottom: -5px; left: -5px; cursor: nesw-resize; --corner-rotation: 0deg; }
@@ -307,14 +340,20 @@
 .keyboardTrigger:focus-visible,
 .virtualKeyboard button:focus-visible,
 .keyboardOptions button:focus-visible { outline: 2px solid var(--accent) !important; outline-offset: -2px; }
+.virtualKeyboard .keyboardMove:focus-visible { outline: none !important; }
+.keyboardMove:focus-visible > span { outline: 1px solid var(--muted); outline-offset: 3px; }
 @media (max-height: 470px) {
-  .keyboardTaskManager, .keyboardClose { height: 24px; }
+  .virtualKeyboardTitle { --keyboard-tool-size: 22px; }
   .virtualKeyDeck { --key-gap: 2px; padding-block: 3px 4px; }
   .virtualKey { border-radius: 5px; }
 }
+@media (forced-colors: active) {
+  .virtualKeyboard { border-color: CanvasText; }
+  .keyboardCorner::after { border-color: CanvasText; }
+}
 @media (prefers-reduced-motion: reduce) {
   .stage { --keyboard-motion: 0ms; }
-  .keyboardOptions { transition: none; }
+  .keyboardOptions, .keyboardOptions button { transition: none; }
   .virtualKeyboard .virtualKey:not(:disabled) { transition: none; }
   .pairedKeyLegends > span { transition: none; }
 }

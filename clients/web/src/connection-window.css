@@ -1,0 +1,432 @@
+.connectionOverlay {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  padding: var(--dock-top) max(12px, var(--dock-right)) var(--dock-bottom) max(12px, var(--dock-left));
+  background: #0b1018a8;
+}
+
+.connectionProgressOverlay {
+  align-items: start;
+  padding-block-start: max(var(--dock-top), clamp(12px, calc((100dvh - 540px) / 2), 190px));
+}
+
+.connectionConfirmation {
+  z-index: 6;
+  place-items: center;
+  padding: 0;
+  pointer-events: none;
+  background: #101115;
+  color: var(--accent);
+}
+
+.connectionConfirmation svg { width: clamp(72px, 18vmin, 128px); height: auto; }
+.connectionCheck { position: relative; display: block; }
+.connectionConfirmation[data-handoff="leaving"] { opacity: 0; }
+
+.connectionWindow {
+  display: grid;
+  align-content: start;
+  width: min(100%, 404px);
+  max-height: 100%;
+  overflow: auto;
+  overflow-anchor: none;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: 0 28px 72px #090b125e;
+}
+
+.connectionTitle {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.connectionExit {
+  z-index: 7;
+  background: var(--background);
+  color: var(--ink);
+  text-align: center;
+}
+
+.connectionExitSymbol {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.connectionExit[data-kind="shutdown"] .connectionExitSymbol { color: var(--danger); }
+.connectionExitSymbol svg { width: clamp(56px, 16vmin, 96px); height: auto; }
+.connectionExit p { margin: 14px 0 0; font-size: 16px; font-weight: 650; }
+
+.connectionResult {
+  width: min(100%, 376px);
+  gap: 22px;
+  padding: clamp(18px, 5vw, 26px);
+}
+
+.connectionResultGlyph {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin-block-end: 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  color: var(--accent);
+  background: var(--surface);
+}
+
+.connectionResultHeader {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.connectionResultHeader h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 720;
+  line-height: 1.25;
+  letter-spacing: -.03em;
+}
+
+.connectionResultHeader p {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.connectionResult .connectionActions { padding: 4px; margin: -4px; justify-content: flex-end; }
+
+.connectionConflictActions {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 clamp(16px, 7vw, 32px) 8px;
+}
+
+.connectionConflictActions .deskButton {
+  width: 100%;
+  min-height: 46px;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  text-align: start;
+  white-space: normal;
+}
+
+.connectionConflictActions .deskButton svg { flex: none; }
+.connectionConflictActions .connectionReplace { color: var(--danger); }
+.connectionReplace small {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.35;
+}
+
+.connectionWindow .connectionCancel {
+  justify-content: center;
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: color-mix(in srgb, var(--danger) 20%, var(--card));
+  color: var(--danger);
+}
+.connectionWindow .connectionCancel:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 23%, var(--card));
+}
+.connectionWindow .deskButton:focus-visible { outline: 2px solid var(--ink) !important; outline-offset: 2px; }
+.connectionWindow .connectionReplace:focus-visible {
+  outline: none !important;
+  background-color: var(--select);
+}
+
+.connectionGraphic {
+  --signal: var(--accent);
+  --signal-tip: color-mix(in srgb, var(--signal) 72%, var(--ink));
+  --signal-cycle: 1.9s;
+  --relay-delay: .54s;
+  display: grid;
+  place-items: center;
+  padding: 24px 10px 16px;
+  background: radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--signal) 9%, transparent), transparent 72%);
+}
+
+.connectionEndpoints {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  grid-template-columns: 66px minmax(12px, 60px) 41px minmax(12px, 60px) 66px;
+  width: min(100%, 285px);
+  row-gap: 7px;
+}
+
+.connectionDevice, .connectionRelay {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.connectionDevice { position: relative; width: 58px; height: 58px; border-radius: 16px; }
+.connectionRelay { position: relative; width: 36px; height: 36px; border-radius: 50%; color: var(--signal); }
+.connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionRelay::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 2px solid transparent;
+  border-top-color: var(--signal);
+  border-radius: inherit;
+}
+.connectionDeviceLabel { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.connectionDeviceLabel:last-child { grid-column: 5; }
+
+.connectionPath {
+  position: relative;
+  width: 100%;
+  height: 9px;
+  overflow: hidden;
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+}
+
+.connectionPath i { position: absolute; inset: 4px 0 auto; height: 1px; background: var(--signal); opacity: .65; }
+.connectionPath i + i { display: none; }
+.connectionGraphic[data-mode="idle"] .connectionPath i { display: none; }
+
+.connectionDetails { padding: 2px 20px 20px; text-align: center; overflow-wrap: anywhere; }
+.connectionDetails :is(h1, h2) { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.035em; }
+.connectionDetail { margin: 4px 0 0; min-height: 1.5em; color: var(--muted); font-size: 14px; }
+
+.connectionTimelineDetails { padding-inline: clamp(16px, 7vw, 32px); }
+.connectionSteps {
+  max-height: min(224px, 36dvh);
+  overflow: auto;
+  overflow-anchor: none;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: start;
+  color: var(--muted);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.connectionSteps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 11px;
+  padding: 5px 6px 9px 0;
+  min-height: 37px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.connectionSteps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-block: 29px -3px;
+  inset-inline-start: 10px;
+  border-inline-start: 2px dotted var(--muted);
+  opacity: .58;
+}
+
+.connectionStepMark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  color: #20262d;
+}
+
+.connectionSteps [aria-current="step"] { color: var(--ink); font-weight: 650; }
+.connectionSteps [aria-current="step"] .connectionStepMark {
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  background: transparent;
+}
+
+.connectionActions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 12px 12px;
+  overflow: clip;
+  font-size: 14px;
+}
+
+.connectionActions .deskButton { min-height: 44px; }
+.connectionActions select { max-width: 100%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .connectionWindow { animation: connection-appear 220ms ease-out both; }
+  .connectionConfirmation[data-handoff="leaving"] { animation: connection-handoff 260ms ease-in-out both; }
+  .connectionExit { animation: connection-appear 180ms ease-out both; }
+  .connectionExit[data-ended="true"] {
+    animation: connection-appear 150ms ease-out both, connection-handoff 230ms ease-in 470ms forwards;
+  }
+  .connectionExitSymbol { animation: connection-exit-symbol 380ms var(--spring) both; }
+  .connectionExit[data-kind="restart"] .connectionExitSymbol svg {
+    animation: connection-spin 680ms cubic-bezier(.45, .1, .27, 1) both;
+  }
+  .connectionCheck[data-from-ring]::before {
+    content: "";
+    position: absolute;
+    inset: -6%;
+    border: 5px solid var(--accent);
+    border-radius: 50%;
+    animation: connection-ring-out 300ms ease-out both;
+  }
+  .connectionConfirmation path {
+    stroke-dasharray: 22;
+    animation: connection-check-draw 210ms ease-out 45ms both;
+  }
+  .connectionSteps [aria-current="step"] .connectionStepMark { animation: connection-spin .85s linear infinite; }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionRelay::after {
+    border: 0;
+    background: conic-gradient(from 35deg, transparent 4%, var(--signal-tip) 9%, var(--signal) 14%, transparent 47%,
+      transparent 60%, color-mix(in srgb, var(--signal) 55%, transparent) 67%, transparent 85%);
+    mask-image: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+    animation: connection-spin 1.1s linear infinite reverse;
+  }
+  .connectionSteps [aria-current="step"] { animation: connection-step-in 240ms ease-out both; }
+  .connectionSteps li:not([aria-current]) .connectionStepMark { animation: connection-check-circle 240ms var(--spring) both; }
+  .connectionSteps li:not([aria-current]) .connectionStepMark path {
+    stroke-dasharray: 22;
+    animation: connection-check-draw 200ms ease-out 85ms both;
+  }
+  .connectionSteps li:not(:last-child)::after {
+    transform-origin: top;
+    animation: connection-dots-in 240ms ease-out 75ms both;
+  }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionPath i {
+    inset-block-start: 3px;
+    width: 62%;
+    height: 3px;
+    border-radius: 8px;
+    background: linear-gradient(90deg, transparent, var(--signal) 63%, var(--signal-tip));
+    animation: connection-signal var(--signal-cycle) linear infinite both;
+  }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionPath i + i {
+    display: block;
+    height: 2px;
+    opacity: .42;
+    animation-delay: .14s;
+  }
+  .connectionGraphic .connectionPath:nth-child(4) i { animation-delay: var(--relay-delay); }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionPath:nth-child(4) i + i {
+    animation-delay: calc(var(--relay-delay) + .14s);
+  }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionDevice::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border: 1px solid var(--signal);
+    border-radius: inherit;
+    box-shadow: 0 0 12px color-mix(in srgb, var(--signal) 32%, transparent);
+    animation: connection-device-pulse var(--signal-cycle) ease-out infinite both;
+  }
+  .connectionGraphic .connectionDevice:nth-child(5)::after { animation-delay: .96s; }
+  @keyframes connection-appear {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes connection-handoff {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+  @keyframes connection-exit-symbol {
+    from { opacity: 0; transform: scale(.7); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes connection-ring-out {
+    0%, 15% { opacity: .85; }
+    to { opacity: 0; }
+  }
+  @keyframes connection-signal {
+    from { transform: translateX(-105%); }
+    31%, to { transform: translateX(165%); }
+  }
+  @keyframes connection-device-pulse {
+    0% { opacity: 0; transform: scale(.98); }
+    8% { opacity: .8; transform: scale(1); }
+    34%, to { opacity: 0; transform: scale(1.13); }
+  }
+  @keyframes connection-spin { to { transform: rotate(1turn); } }
+  @keyframes connection-step-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes connection-check-circle {
+    from { opacity: .5; transform: scale(.68); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes connection-check-draw {
+    from { stroke-dashoffset: 22; }
+    to { stroke-dashoffset: 0; }
+  }
+  @keyframes connection-dots-in {
+    from { transform: scaleY(0); }
+    to { transform: scaleY(1); }
+  }
+}
+
+@media (max-height: 520px) {
+  .connectionGraphic { padding-block: 10px 8px; }
+  .connectionDevice { width: 46px; height: 46px; border-radius: 12px; }
+  .connectionDevice svg { width: 23px; height: 23px; }
+  .connectionDetails { padding-bottom: 10px; }
+  .connectionSteps { margin-block-start: 6px; max-height: min(128px, 27dvh); }
+  .connectionSteps li { min-height: 31px; padding-block: 2px 6px; }
+  .connectionSteps li:not(:last-child)::after { inset-block-start: 25px; }
+  .connectionConflictActions { gap: 6px; }
+  .connectionConflictActions .deskButton { min-height: 44px; padding-block: 6px; }
+}
+
+@media (max-height: 410px) and (min-width: 370px) {
+  .connectionGraphic { padding-block: 8px 6px; }
+  .connectionEndpoints { row-gap: 4px; }
+  .connectionDevice { width: 38px; height: 38px; }
+  .connectionRelay { width: 32px; height: 32px; }
+  .connectionDeviceLabel { font-size: 11px; }
+  .connectionDetails h2 { font-size: 21px; }
+  .connectionConflictActions {
+    padding-inline: 18px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  }
+  .connectionConflictActions:has(.connectionReplace:nth-child(3)) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
+  }
+  .connectionConflictActions .connectionReplace:only-child { grid-column: 1 / -1; }
+  .connectionConflictActions .deskButton { gap: 7px; padding-inline: 8px; }
+  .connectionConflictActions .deskButton svg { width: 16px; height: 16px; }
+  .connectionReplace small { font-size: 12px; }
+}
+
+@media (forced-colors: active) {
+  .connectionPath { background-image: linear-gradient(GrayText, GrayText); forced-color-adjust: none; }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionPath i { background: Highlight; }
+  .connectionGraphic:is([data-mode="waiting"], [data-mode="transfer"]) .connectionRelay::after {
+    background: none;
+    border: 2px solid transparent;
+    border-top-color: Highlight;
+    mask-image: none;
+  }
+  .connectionSteps [aria-current="step"] .connectionStepMark { border-top-color: Highlight; }
+}

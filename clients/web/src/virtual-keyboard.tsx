@@ -1,6 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { Icon } from "./design";
 import { Lens } from "./glass";
+import { GlassLayer, type GlassOptics } from "./components/liquid-glass/glass-layer";
+import { GlassControlButton } from "./glass-control-button";
+import { useAnchoredPanelMotion } from "./session-drawer";
 import { languageHoldMs } from "./keys";
 import "./virtual-keyboard.css";
 
@@ -82,12 +85,12 @@ export function KeyboardLauncher({ trigger, video, optical, hidden, choosing, st
         <Icon name="keyboard" size={22}/></span>
     </button>
     <div className="keyboardOptions" id={choicesId} inert={!choosing} data-open={choosing} aria-label="키보드 표시 방식" role="group">
-      <button type="button" aria-pressed={state.open && state.placement === "docked"} onClick={() => onChoose("docked")}>
+      <GlassControlButton aria-pressed={state.open && state.placement === "docked"} onClick={() => onChoose("docked")}>
         <Icon name="keyboardDock" size={19}/>화면 하단
-      </button>
-      <button type="button" aria-pressed={state.open && state.placement === "popup"} onClick={() => onChoose("popup")}>
+      </GlassControlButton>
+      <GlassControlButton aria-pressed={state.open && state.placement === "popup"} onClick={() => onChoose("popup")}>
         <Icon name="keyboardPopup" size={19}/>팝업 창
-      </button>
+      </GlassControlButton>
     </div>
   </div>;
 }
@@ -102,6 +105,9 @@ const arrows: Partial<Record<string, readonly [number, number]>> = {
 const inset = 8;
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const keyboardOptics = { rim: 0, fresnel: 0, reflection: 0, caustic: 0, inner: .5, cursorLight: false } satisfies GlassOptics;
+const keyboardToolOptics = { rim: .25, fresnel: .22, reflection: .22, caustic: 0, cursorLight: false } satisfies GlassOptics;
+const dockedMin = 30, dockedMax = 65;
 
 function flashKey(event: MouseEvent<HTMLElement>) {
   const flash = event.target instanceof Element
@@ -141,8 +147,9 @@ function adjust(rect: Bounds, handle: Handle, dx: number, dy: number, width: num
   };
 }
 
-export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose }: {
+export function VirtualKeyboard({ stage, trigger, state, korean, capsLock, onKey, onClose }: {
   stage: RefObject<HTMLElement | null>;
+  trigger?: RefObject<HTMLButtonElement | null>;
   state: KeyboardPanelState;
   korean: boolean;
   capsLock: boolean;
@@ -151,12 +158,21 @@ export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose
 }) {
   const [functionsOpen, setFunctionsOpen] = useState(false);
   const [modifiers, setModifiers] = useState<Modifier[]>([]);
+  const [dockedHeight, setDockedHeight] = useState(40);
   const functionRowId = useId();
   const languageHintId = useId();
   const languagePress = useRef<{ id: number; started: number; timer: number; sent: boolean } | null>(null);
-  const panel = useRef<HTMLElement>(null);
+  const noTrigger = useRef<HTMLButtonElement>(null);
+  const [previouslyOpen, setPreviouslyOpen] = useState(state.open);
+  const [closing, setClosing] = useState(false);
+  if (state.open !== previouslyOpen) {
+    setPreviouslyOpen(state.open);
+    setClosing(!state.open && Boolean(trigger));
+  }
   const bounds = useRef<Bounds | null>(null);
-  const drag = useRef<{ handle: Handle; id: number; x: number; y: number; bounds: Bounds } | null>(null);
+  const drag = useRef<({ id: number; x: number; y: number } & (
+    { handle: Handle; bounds: Bounds } | { handle: "resize-dock"; height: number }
+  )) | null>(null);
   const popup = state.placement === "popup";
 
   function position(rect: Bounds) {
@@ -185,7 +201,21 @@ export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose
     observer.observe(screen);
     return () => {
       observer.disconnect();
+    };
+  }, [stage, popup, state.open]);
+  const panel = useAnchoredPanelMotion(state.open, closing, trigger ?? noTrigger, setClosing);
+  useLayoutEffect(() => {
+    stage.current?.style.setProperty("--keyboard-docked-height", `${dockedHeight}%`);
+  }, [stage, dockedHeight]);
+  useLayoutEffect(() => {
+    const screen = stage.current;
+    return () => { screen?.style.removeProperty("--keyboard-docked-height"); };
+  }, [stage]);
+  useLayoutEffect(() => {
+    const screen = stage.current;
+    return () => {
       drag.current = null;
+      screen?.removeAttribute("data-keyboard-resizing");
     };
   }, [stage, popup, state.open]);
 
@@ -206,31 +236,53 @@ export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose
     if (screen) position(adjust(rect, handle, dx, dy, screen.clientWidth, screen.clientHeight));
   }
 
-  function start(event: PointerEvent<HTMLButtonElement>, handle: Handle) {
-    if (!popup || event.button !== 0 || drag.current || !bounds.current) return;
+  function start(event: PointerEvent<HTMLButtonElement>, handle: Handle | "resize-dock") {
+    if (event.button !== 0 || drag.current) return;
+    const origin = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    if (handle === "resize-dock") {
+      stage.current?.setAttribute("data-keyboard-resizing", "");
+      drag.current = { ...origin, handle, height: dockedHeight };
+    } else {
+      if (!popup || !bounds.current) return;
+      drag.current = { ...origin, handle, bounds: bounds.current };
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { handle, id: event.pointerId, x: event.clientX, y: event.clientY, bounds: bounds.current };
   }
 
   function move(event: PointerEvent<HTMLButtonElement>) {
     const gesture = drag.current;
-    if (gesture?.id === event.pointerId)
-      nudge(gesture.handle, gesture.bounds, event.clientX - gesture.x, event.clientY - gesture.y);
+    if (gesture?.id !== event.pointerId) return;
+    const dy = event.clientY - gesture.y;
+    if (gesture.handle === "resize-dock") {
+      const height = stage.current?.clientHeight;
+      if (height) setDockedHeight(clamp(Math.round(gesture.height - dy * 100 / height), dockedMin, dockedMax));
+    } else nudge(gesture.handle, gesture.bounds, event.clientX - gesture.x, dy);
   }
 
   function end(event: PointerEvent<HTMLButtonElement>) {
-    if (drag.current?.id === event.pointerId) drag.current = null;
+    if (drag.current?.id !== event.pointerId) return;
+    if (drag.current.handle === "resize-dock") stage.current?.removeAttribute("data-keyboard-resizing");
+    drag.current = null;
   }
 
-  function keyboardResize(event: KeyboardEvent<HTMLButtonElement>, handle: Handle) {
+  function keyboardResize(event: KeyboardEvent<HTMLButtonElement>, handle: Handle | "resize-dock") {
     const direction = arrows[event.key];
+    if (handle === "resize-dock") {
+      const step = event.shiftKey ? 8 : 2;
+      const value = event.key === "Home" ? dockedMin : event.key === "End" ? dockedMax
+        : direction ? dockedHeight + (direction[0] - direction[1]) * step : undefined;
+      if (value === undefined) return;
+      event.preventDefault();
+      setDockedHeight(clamp(value, dockedMin, dockedMax));
+      return;
+    }
     if (!direction || !bounds.current) return;
     event.preventDefault();
     const step = event.shiftKey ? 32 : 8;
     nudge(handle, bounds.current, direction[0] * step, direction[1] * step);
   }
 
-  function handleProps(handle: Handle) {
+  function handleProps(handle: Handle | "resize-dock") {
     return {
       onPointerDown: (event: PointerEvent<HTMLButtonElement>) => start(event, handle),
       onPointerMove: move, onPointerUp: end, onPointerCancel: end, onLostPointerCapture: end,
@@ -314,28 +366,34 @@ export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose
     </button>;
   }
 
-  return <section ref={panel} className="virtualKeyboard" data-placement={state.placement} data-open={state.open}
+  return <section ref={panel} className="virtualKeyboard" data-glass-host="" data-placement={state.placement} data-open={state.open}
+    data-anchored={Boolean(trigger) || undefined} data-closing={closing || undefined}
     aria-label="가상 키보드" inert={!state.open} onClickCapture={flashKey}
     onKeyDown={event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       onClose();
     }}>
-    <header className="virtualKeyboardTitle">
+    <GlassLayer material="tinted" optics={keyboardOptics} swell={false} disabled={!state.open && !closing}/>
+    <header className="virtualKeyboardTitle" data-panel-content="">
       {popup ? <button className="keyboardMove" type="button" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
-        aria-label="키보드 창 이동" {...handleProps("move")}><span aria-hidden="true"/></button> : <div/>}
-      <button className="keyboardFunctions" aria-label="F1–F12 키" aria-expanded={functionsOpen} aria-controls={functionRowId}
-        type="button" onClick={() => setFunctionsOpen(current => !current)}>
-        F1–F12 <Icon name="down" size={13}/>
-      </button>
-      <button className="keyboardTaskManager" aria-label="작업 관리자" title="작업 관리자" type="button" onClick={() => {
+        aria-label="키보드 창 이동" {...handleProps("move")}><span aria-hidden="true"/></button> :
+        <button className="keyboardMove keyboardDockResize" type="button" role="slider" aria-label="키보드 높이"
+          aria-orientation="vertical" aria-valuemin={dockedMin} aria-valuemax={dockedMax}
+          aria-valuenow={dockedHeight} aria-valuetext={`${dockedHeight}%`}
+          {...handleProps("resize-dock")}><span aria-hidden="true"/></button>}
+      <GlassControlButton className="keyboardFunctions" aria-label="F1–F12 키" aria-expanded={functionsOpen} aria-controls={functionRowId}
+        optics={keyboardToolOptics} type="button" onClick={() => setFunctionsOpen(current => !current)}>
+        F1–F12 <Icon name="down" size={12}/>
+      </GlassControlButton>
+      <GlassControlButton className="keyboardTaskManager" aria-label="작업 관리자" title="작업 관리자" optics={keyboardToolOptics} onClick={() => {
         onKey({code: "Escape", modifiers: ["ControlLeft", "ShiftLeft"]});
         setModifiers([]);
-      }}><Icon name="taskManager" size={18}/></button>
-      <button className="keyboardClose" aria-label="키보드 닫기" type="button" onClick={onClose}><Icon name="close" size={18}/></button>
+      }}><Icon name="taskManager" size={16}/></GlassControlButton>
+      <GlassControlButton className="keyboardClose" aria-label="키보드 닫기" optics={keyboardToolOptics} onClick={onClose}><Icon name="close" size={16}/></GlassControlButton>
     </header>
     <span id={languageHintId} className="srOnly">짧게 누르면 입력 언어 전환, 길게 누르거나 Shift와 Enter를 누르면 Caps Lock</span>
-    <div className="virtualKeyDeck" data-functions={functionsOpen}>
+    <div className="virtualKeyDeck" data-panel-content="" data-functions={functionsOpen}>
       <div className="virtualKeyRow keyboardFunctionRow" id={functionRowId} inert={!functionsOpen}>
         {functionRow.map((value, index) => value ? renderKey(value) : <i key={index}/>)}
       </div>
@@ -347,7 +405,7 @@ export function VirtualKeyboard({ stage, state, korean, capsLock, onKey, onClose
       <div className="virtualKeyRow">{bottomRow.map(renderKey)}</div>
     </div>
     {popup && (Object.keys(cornerLabels) as Corner[]).map(corner =>
-      <button className="keyboardCorner" type="button" key={corner} data-corner={corner}
+      <button className="keyboardCorner" type="button" key={corner} data-panel-content="" data-corner={corner}
         aria-label={cornerLabels[corner] + " 모서리 크기 조절"} aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
         {...handleProps(corner)}/>)}
   </section>;

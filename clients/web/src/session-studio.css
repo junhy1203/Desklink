@@ -1,5 +1,15 @@
 .stage,.stage:fullscreen {position:fixed;inset:0;width:100%;height:100dvh;background:#101115;isolation:isolate;overflow:clip;--dock-size:48px;--dock-top:calc(max(var(--safe-top),var(--visible-top,0px)) + 8px);--dock-bottom:calc(max(var(--safe-bottom),var(--visible-bottom,0px)) + 8px);--dock-left:calc(var(--safe-left) + 8px);--dock-right:calc(var(--safe-right) + 8px)}
-.sessionVideoSurface>video {display:block;width:100%;height:100%;object-fit:contain;transform:scale(var(--view-scale,1));touch-action:none;user-select:none;-webkit-touch-callout:none;outline:none}
+.stage[data-session-active="true"] {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.stage[data-session-active="true"] textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+.sessionVideoSurface>video {display:block;width:100%;height:100%;object-fit:contain;transform:scale(var(--view-scale,1));touch-action:none;outline:none}
 .stage.rotated .sessionVideoSurface>video {position:absolute;left:50%;top:50%;width:100cqh;height:100cqw;transform:translate(-50%,-50%) rotate(90deg) scale(var(--view-scale,1))}
 .sessionDiagnostics {position:absolute;z-index:1;inset-block-start:var(--dock-top);inset-inline-start:var(--dock-left);max-width:calc(100% - var(--dock-left) - var(--dock-right));padding:8px 11px;border:1px solid #fff4;border-radius:10px;background:#10141eea;color:#f4f6fa;font-size:12px;line-height:1.4;pointer-events:none;user-select:none;font-variant-numeric:tabular-nums}
 .sessionDiagnostics dl {display:grid;gap:5px;margin:0}.sessionDiagnostics dt {font-weight:700}.sessionDiagnostics dd {margin:0;color:#d0d8e5}
@@ -8,7 +18,7 @@
 .touchIndicators span {position:absolute;top:-11px;left:-11px;width:22px;height:22px;border-radius:50%;background:#ffffff38;box-shadow:inset 0 0 0 1px #ffffff60,0 0 0 1px #0003}
 .localCursor {position:absolute;top:-1px;left:-1px;z-index:1;pointer-events:none;line-height:0;color:#111}
 .localCursor svg {fill:white}
-.menuBall {position:absolute;z-index:4;right:var(--dock-right);top:clamp(calc(var(--dock-top) + 24px),var(--dock-y,50%),calc(100% - var(--dock-bottom) - 24px));transform:translateY(-50%);width:48px;height:48px;padding:0;border:0;background:transparent;touch-action:none;user-select:none;cursor:grab}
+.menuBall {position:absolute;z-index:4;right:var(--dock-right);top:clamp(calc(var(--dock-top) + 24px),var(--dock-y,50%),calc(100% - var(--dock-bottom) - 24px));transform:translateY(-50%);display:grid;place-items:center;inline-size:var(--dock-size);block-size:var(--dock-size);padding:0;border:0;background:transparent;touch-action:none;user-select:none;cursor:grab}
 .menuBall:not(:disabled):hover {background:transparent}
 .stage[data-dock="left"] .menuBall {right:auto;left:var(--dock-left)}
 .menuBall[data-dragging="true"] {right:auto!important;left:clamp(calc(var(--dock-left) + 24px),var(--drag-x),calc(100% - var(--dock-right) - 24px))!important;transform:translate(-50%,-50%);cursor:grabbing}
@@ -19,27 +29,34 @@
 .dockDrawer {
  --panel-top:calc(max(var(--safe-top),var(--visible-top,0px)) + 4px);
  --dock-accent-ink:color-mix(in srgb,var(--dock-accent) 32%,var(--ink));
- --dock-accent-on:#102a43;
+ --dock-accent-on:var(--ink);
  position:absolute;z-index:3;inset-block-start:var(--panel-top);inset-inline-end:var(--dock-right);
  width:min(400px,calc(100% - var(--dock-left) - var(--dock-right)));max-height:calc(100% - var(--panel-top) - var(--dock-bottom));
  display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;min-width:0;overflow:clip;color:var(--ink);
  border:1px solid var(--line);border-radius:18px;box-shadow:0 10px 34px #0005;transform-origin:top left;
 }
 .stage[data-dock="left"] .dockDrawer {inset-inline-end:auto;inset-inline-start:var(--dock-left)}
-.dockDrawer[inert] {pointer-events:none}
+.dockDrawer[inert] {z-index:6;pointer-events:none}
+.stage [data-panel-morphing] {
+  transform-origin:top left;
+  will-change:transform,opacity;
+}
+.dockDrawer[data-panel-morphing] .dockNav::after {backdrop-filter:none}
+.dockDrawer[data-panel-morphing] .drawerTitle>canvas {visibility:hidden}
+.stage .dockDrawer {isolation:isolate}
+.stage .virtualKeyboard[data-closing] {z-index:6}
 .dockDrawer button:not(:disabled):hover {background-color:var(--dock-button-bg,var(--card))}
 .dockDrawer summary {cursor:pointer}
-.dockDrawer summary:hover {background:transparent}
 .dockDrawer :is(.glassSegments,.glassSwitch,.switchHit) {--dock-button-bg:transparent}
-.dockDrawer .glassSegments [data-glass-highlight],.dockDrawer .choiceIndicator {background:var(--dock-accent);box-shadow:none}
+.dockDrawer .glassSegments [data-glass-highlight],.dockDrawer .choiceIndicator {background:var(--desk-glass-highlight);box-shadow:none}
 .dockDrawer .glassSegments:not([data-glass-traveling]) button[aria-checked="true"],.dockDrawer .dockSegments :checked+span {color:var(--dock-accent-on)}
 .dockDrawer :is(.dockMonitorSelect,.dockMonitorAdd,.shortcutRow button,.dockDisclosureMore>summary,.rangeCounter) {color:var(--dock-accent-ink)}
-.dockDrawer .dockMonitorSelect[aria-pressed="true"] {--dock-button-bg:var(--dock-accent);background:var(--dock-button-bg);color:var(--dock-accent-on)}
+.dockDrawer .dockMonitorSelect[aria-pressed="true"] {--dock-button-bg:var(--desk-glass-highlight);background:var(--dock-button-bg);color:var(--dock-accent-on)}
 .dockThumbFilter {position:absolute;pointer-events:none}
 :root[data-appearance="light"] .dockDrawer .glassRange canvas {filter:url(#desklink-slider-graphite)}
 :root[data-appearance="light"] .dockDrawer .rangeLens {background:#424950}
 .drawerTitle {--drawer-glass-bg:color-mix(in srgb,var(--surface) 88%,transparent);position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"intro connection" "media connection";align-items:end;gap:7px 8px;padding:10px 14px;color:var(--ink)}
-:root[data-appearance="light"] .drawerTitle {--glass-tint:#f4f8ff;color:var(--ink)}
+:root[data-appearance="light"] .drawerTitle {color:var(--ink)}
 .stage :is(.drawerTitle,.sessionLens)>.lensBacking {display:block;position:absolute;inset:0;z-index:-2;pointer-events:none;transition:background-color 220ms ease-in-out}
 .drawerTitle>.lensBacking {background:var(--drawer-glass-bg)}
 .stage .sessionLens>.lensBacking {inset:-1px;border:1px solid #ffffff7a;border-radius:inherit;background:#2b2e36}
@@ -53,7 +70,7 @@
 }
 .drawerTitle::before {
  content:"";position:absolute;z-index:0;pointer-events:none;inset:-18px -20% auto;height:68px;
- background:radial-gradient(ellipse at 28% 19%,color-mix(in srgb,var(--dock-accent) 58%,transparent),transparent 55%),radial-gradient(ellipse at 63% 24%,#438cffaa,transparent 58%);
+ background:radial-gradient(ellipse at 28% 19%,color-mix(in srgb,var(--dock-accent) 30%,transparent),transparent 55%),radial-gradient(ellipse at 63% 24%,color-mix(in srgb,var(--dock-accent) 15%,transparent),transparent 58%);
  opacity:.7;mask-image:linear-gradient(black,transparent);
 }
 .drawerTitle :is(.dockHeaderIntro,.dockMediaActions,.dockConnectionActions) {z-index:1}
@@ -74,8 +91,8 @@
 .dockShutdown {--dock-button-tint:#b7384e}.dockRestart {--dock-button-tint:#227456}.dockDisconnect {--dock-button-tint:#41617c}
 .dockTheme {display:grid;place-items:center}
 .dockTheme svg {grid-area:1/1}
-.dockTheme svg:last-child,:root[data-appearance="dark"] .dockTheme svg:first-child {opacity:0}
-:root[data-appearance="dark"] .dockTheme svg:last-child {opacity:1}
+.dockTheme svg:last-of-type,:root[data-appearance="dark"] .dockTheme svg:first-of-type {opacity:0}
+:root[data-appearance="dark"] .dockTheme svg:last-of-type {opacity:1}
 .drawerTitle :is(.dockHeaderIntro,.dockMediaActions,.dockConnectionActions) {transition:opacity 150ms ease-in-out,filter 150ms ease-in-out}
 .drawerTitle[data-power="true"] :is(.dockHeaderIntro,.dockMediaActions,.dockConnectionActions) {opacity:0;filter:blur(8px)}
 .dockPowerPrompt {position:absolute;z-index:2;inset:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;align-content:center;gap:5px 10px;padding:6px 14px}
@@ -116,9 +133,9 @@
 .dockNav:has(+.dockBody[data-scrolled])::after {opacity:1}
 .dockNav legend {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 .dockNav .choiceIndicator::after {border:0}
-.dockBody {min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:none;scroll-padding-block-start:26px}
+.dockBody {min-height:0;min-width:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:none;scroll-padding-block-start:26px}
 .dockBody::-webkit-scrollbar {display:none}
-.dockPages {position:relative;overflow:clip;min-height:100%}
+.dockPages {position:relative;overflow-x:clip;min-height:100%}
 .dockPage {display:grid;gap:10px;min-width:0;padding:9px 12px 12px;overflow-wrap:anywhere}
 .dockPage[data-leaving] {position:absolute;inset-inline:0;pointer-events:none}
 .dockSection {min-width:0}
@@ -137,7 +154,7 @@
 .dockClipboardActions svg {flex:none}
 .dockMonitorGrid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .dockMonitor,.dockMonitorAdd {position:relative;aspect-ratio:16/9;min-width:0}
-.dockMonitorSelect,.dockMonitorAdd {display:flex;align-items:center;justify-content:center;gap:5px}
+.dockDrawer :is(.dockMonitorSelect,.dockMonitorAdd) {border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px}
 .dockMonitorSelect {width:100%;height:100%;padding:5px;font-size:14px}
 .dockMonitorRemove {position:absolute;inset:3px 3px auto auto;display:grid;place-items:center;width:23px;height:23px;padding:0;border-radius:50%}
 .dockPage :is(textarea,select,input:not([type="radio"]):not([type="range"])) {max-width:100%}
@@ -145,15 +162,12 @@
 .drawerFooter {padding:5px 11px;border-top:1px solid var(--line)}
 .dockMetrics {display:grid;grid-template-columns:1fr 1fr;gap:6px}.dockMetrics>div {display:grid}.dockMetrics small,.controls,.dockDisclosureBody p {font-size:12px;color:var(--muted)}
 .drawerFooter p[role="alert"] {text-align:start;color:var(--danger);font-size:13px;padding:4px 3px;overflow-wrap:anywhere}
-.desktopWait,.connectStatus {position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;gap:8px;padding:18px;width:min(330px,90%);border-radius:13px;color:var(--ink);background:var(--card)}
+.desktopWait,.sessionProgress {position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;gap:8px;padding:18px;width:min(330px,90%);border-radius:13px;color:var(--ink);background:var(--card)}
 .desktopWait {inset:0;transform:none;place-content:center;text-align:center;width:100%;border-radius:0}
 .sessionProgress {width:min(375px,calc(100% - var(--dock-left) - var(--dock-right)));padding:23px;gap:11px;border:1px solid var(--line);box-shadow:0 12px 40px #0007}
 .sessionProgress :is(h1,h2) {font-size:22px;letter-spacing:-.03em;overflow-wrap:anywhere}
 .connectGlyph {width:46px;height:46px;display:grid;place-items:center;border-radius:12px;background:var(--surface);color:var(--accent)}
 .sessionProgress p {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px}
-.sessionProgress p i {width:13px;height:13px;flex:none;border:2px solid var(--line);border-inline-end-color:var(--accent);border-radius:50%;animation:connect-turn .85s linear infinite}
-@keyframes connect-turn {to {transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.sessionProgress p i {animation:none}}
 @media(max-height:430px){.drawerTitle{padding-block:7px}.dockNav{padding-block:3px}}
 @media(max-width:415px){.dockMediaActions,.dockConnectionActions{gap:4px}.drawerTitle .deskIcon{width:36px;height:36px;min-height:36px}}
 @media(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active){.drawerTitle,:root[data-appearance="light"] .drawerTitle{--dock-button-solid:100%;--dock-colored-button-solid:100%;--drawer-glass-bg:var(--surface)}.drawerTitle::before,.drawerTitle::after,.dockNav::after{display:none}}

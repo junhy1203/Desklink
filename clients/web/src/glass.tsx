@@ -40,14 +40,19 @@ export function Lens({ backdrop, video, disabled = false, optics }: {
   useEffect(() => {
     const host = marker.current?.parentElement;
     if (!host || disabled) return;
+    const drawer = host.closest(".dockDrawer");
     let onScreen = false;
-    const sync = () => setVisible(onScreen && !document.hidden && !reduced.matches && supportsOptics());
+    const sync = () => setVisible(onScreen && !drawer?.hasAttribute("data-panel-morphing") &&
+      !document.hidden && !reduced.matches && supportsOptics());
     const observer = new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; sync(); });
     observer.observe(host);
+    const motion = drawer && new MutationObserver(sync);
+    if (drawer && motion) motion.observe(drawer, { attributeFilter: ["data-panel-morphing"] });
     reduced.addEventListener("change", sync);
     document.addEventListener("visibilitychange", sync);
     return () => {
       observer.disconnect();
+      motion?.disconnect();
       reduced.removeEventListener("change", sync);
       document.removeEventListener("visibilitychange", sync);
     };
@@ -56,6 +61,7 @@ export function Lens({ backdrop, video, disabled = false, optics }: {
     const source = video?.current;
     const host = marker.current?.parentElement;
     if (!source || !host || disabled || !visible || strained || !source.requestVideoFrameCallback) return;
+    const drawer = host.closest(".dockDrawer");
     let lastPaint = 0, sampleStart = performance.now(), late = 0, frames = 0, handle = 0;
     let previousQuality = source.getVideoPlaybackQuality?.();
     let dropWindows = 0;
@@ -75,7 +81,7 @@ export function Lens({ backdrop, video, disabled = false, optics }: {
         sampleStart = now;
       }
       // Wake the local lens for new video only. Keep the upstream continuous render loop off.
-      if (now - lastPaint >= 125) {
+      if (now - lastPaint >= 125 && !drawer?.hasAttribute("data-panel-morphing")) {
         host.dispatchEvent(new Event("glass-measure"));
         lastPaint = now;
       }
