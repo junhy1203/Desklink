@@ -23,7 +23,7 @@ function nativeControl(action: "mouse" | "session", value: string) {
 import { Dashboard, type DashboardAccount } from "./dashboard";
 import { FloatingControl } from "./floating-control";
 import { closedKeyboard, KeyboardLauncher, VirtualKeyboard, type KeyboardPanelState, type KeyboardPlacement, type VirtualStroke } from "./virtual-keyboard";
-import { Lens, prepareSessionGlass, presentSessionGlass } from "./glass";
+import { Lens, prepareSessionGlass } from "./glass";
 import { Icon, Logo, useTheme } from "./design";
 import { Manager } from "./host-dashboard";
 import { HostSettings } from "./host-settings";
@@ -518,7 +518,6 @@ function App({preview, connectionPreview = false, previewAccount}: {
       }
       session.current?.videoPresented(displayDelay, metadata.rtpTimestamp, metadata);
       id = v.requestVideoFrameCallback(frame);
-      presentSessionGlass(v, now);
     };
     if (v.requestVideoFrameCallback) id = v.requestVideoFrameCallback(frame);
     const tick = setInterval(() => {
@@ -1869,7 +1868,8 @@ function App({preview, connectionPreview = false, previewAccount}: {
             }
           }}
         >
-          <div className="sessionVideoSurface" inert={!remoteSurfaceActive}>
+          {/* Keep decoded frames on the video compositor, including during overlay redraws. */}
+          <div className="sessionVideoSurface" data-glass-skip="" inert={!remoteSurfaceActive}>
           <video
             ref={video}
             autoPlay
@@ -1963,12 +1963,12 @@ function App({preview, connectionPreview = false, previewAccount}: {
             close={() => setConnectionFailure(undefined)}
             retry={() => void connect(connectionFailure.target, connectionFailure.name)}/>}
           {!exit && connectionHandoff && <ConnectionConfirmation handoff={connectionHandoff}/>}
-          {busy && !exit && firstVideo && <FloatingControl stage={stage} control={floatingButton} expanded={drawer} video={video} optical={!rotated && !desktopBlocked}
+          {busy && !exit && firstVideo && <FloatingControl stage={stage} control={floatingButton} expanded={drawer} optical={!rotated && !desktopBlocked}
             toggle={() => {
               if (drawer) dismissMenu();
               else openSessionSettings();
             }} />}
-          {keyboardAllowed && <KeyboardLauncher trigger={keyboardButton} video={video} optical={!rotated}
+          {keyboardAllowed && <KeyboardLauncher trigger={keyboardButton} optical={!rotated}
             hidden={drawer} choosing={choosingKeyboard} state={keyboardPanel}
             onToggle={toggleVirtualKeyboard} onChoose={showVirtualKeyboard} onDismiss={() => setChoosingKeyboard(false)}/>}
           {busy && !exit && firstVideo && <VirtualKeyboard stage={stage} trigger={keyboardButton} korean={imeKorean} capsLock={capsLock}
@@ -1993,7 +1993,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
               </defs>
             </svg>
             <header className="drawerTitle" data-panel-content="" data-glass-host="" data-power={Boolean(power)}>
-              <Lens backdrop=".stage" video={video} disabled={!firstVideo || rotated || desktopBlocked} optics={headerOptics}/>
+              <Lens backdrop=".stage" disabled={!firstVideo || rotated || desktopBlocked} optics={headerOptics}/>
               <div className="dockHeaderIntro" inert={Boolean(power)}>
                 <div className="dockIdentity"><Icon name="computer" size={20}/><h2>{peer || "원격 제어"}</h2>
                   {connected && <span className="dockConnected" aria-hidden="true"/>}

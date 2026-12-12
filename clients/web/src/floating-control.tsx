@@ -12,11 +12,10 @@ function savedDock(): Dock {
   return { edge: "right", height: .5 };
 }
 
-export function FloatingControl({ stage, control, expanded, toggle, video, optical }: {
+export function FloatingControl({ stage, control, expanded, toggle, optical }: {
   stage: RefObject<HTMLElement | null>;
   control: RefObject<HTMLButtonElement | null>;
   expanded: boolean;
-  video: RefObject<HTMLVideoElement | null>;
   optical: boolean;
   toggle: () => void;
 }) {
@@ -97,7 +96,7 @@ export function FloatingControl({ stage, control, expanded, toggle, video, optic
       if (event.detail === 0 || !suppress.current) toggle();
       suppress.current = false;
     }}>
-    <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" video={video} disabled={expanded || !optical}/>
+    <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" disabled={expanded || !optical}/>
       <Icon name="settings" size={21}/></span>
   </button>;
 }

@@ -48,9 +48,8 @@ const bottomRow: Key[] = [
   key("AltRight", "Alt", 1.25, "오른쪽 Alt"), key("ControlRight", "Ctrl", 1.5, "오른쪽 Ctrl"),
 ];
 
-export function KeyboardLauncher({ trigger, video, optical, hidden, choosing, state, onToggle, onChoose, onDismiss }: {
+export function KeyboardLauncher({ trigger, optical, hidden, choosing, state, onToggle, onChoose, onDismiss }: {
   trigger: RefObject<HTMLButtonElement | null>;
-  video?: RefObject<HTMLVideoElement | null>;
   optical: boolean;
   hidden: boolean;
   choosing: boolean;
@@ -100,7 +99,7 @@ export function KeyboardLauncher({ trigger, video, optical, hidden, choosing, st
         if (event.detail === 0 || !handledTouch.current) onToggle();
         handledTouch.current = false;
       }}>
-      <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" video={video} disabled={hidden || !optical}/>
+      <span className="sessionLens" data-glass-host=""><Lens backdrop=".stage" disabled={hidden || !optical}/>
         <Icon name="keyboard" size={22}/></span>
     </button>
     <div className="keyboardOptions" id={choicesId} inert={!choosing} data-open={choosing} aria-label="키보드 표시 방식" role="group">

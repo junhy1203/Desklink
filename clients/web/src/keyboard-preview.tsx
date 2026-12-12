@@ -8,7 +8,6 @@ export function KeyboardPreview() {
   const stage = useRef<HTMLElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const keyboardButton = useRef<HTMLButtonElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [capsLock, setCapsLock] = useState(false);
   const [korean, setKorean] = useState(false);
@@ -85,7 +84,7 @@ export function KeyboardPreview() {
       </section>
       {point && <i aria-hidden="true" className="previewTouchMark" style={{left: point.x + "%", top: point.y + "%"}} key={point.count}/>}
     </div>
-    <FloatingControl stage={stage} control={settingsButton} video={video} expanded={settings}
+    <FloatingControl stage={stage} control={settingsButton} expanded={settings}
       optical={false} toggle={() => {
         setPanel(current => ({ ...current, open: false }));
         setChoosing(false);
