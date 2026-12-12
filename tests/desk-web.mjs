@@ -498,7 +498,7 @@ try {
   await connectButton.click();
   const conflict = page.getByRole("dialog",{name:"이미 연결된 PC입니다"});
   const connectionError = page.locator(".connectionResult");
-  await conflict.getByRole("button",{name:"함께 보기",exact:true}).waitFor();
+  await conflict.getByRole("button",{name:sharedInput ? "함께 보기" : "보기 전용",exact:true}).waitFor();
   await conflict.getByRole("list",{name:"연결 단계"}).getByText("다른 기기가 이 PC에 연결 중입니다.").waitFor();
   await conflict.getByRole("button",{name:"연결 취소",exact:true}).click();
   await connectButton.waitFor();
@@ -506,7 +506,7 @@ try {
   assert.equal(takeoverRequests,0);
   const closedRequest = (iceFailure || approvalResult) && page.waitForRequest(req => req.url() === entry+"/api/desklink/close");
   await connectButton.click();
-  await conflict.getByRole("button",{name:sharedInput?"함께 제어":watchOnly?"함께 보기":"이 기기로 전환",exact:true}).click();
+  await conflict.getByRole("button",{name:sharedInput?"함께 보기":watchOnly?"보기 전용":"이 기기로 전환",exact:true}).click();
   if (approvalResult) {
     const messages = {
       "viewer-key": /호스트가 계정 연결을 확인하지 못했습니다/,

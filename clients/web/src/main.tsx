@@ -149,6 +149,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const mouseCapture = useRef<MouseCaptureRequest | null>(null);
   const autoMouseFailed = useRef(false);
   const floatingButton = useRef<HTMLButtonElement>(null);
+  const indirectLauncherPress = useRef<{ button: HTMLButtonElement; x: number; y: number; clicked: boolean; timer?: number; fallbackAt?: number }>(null);
   const pressedDrawerBackdrop = useRef(false);
   const keyboardButton = useRef<HTMLButtonElement>(null);
   const [choosingKeyboard, setChoosingKeyboard] = useState(false);
@@ -1286,15 +1287,37 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const nativeAbsoluteMouse = useEffectEvent((event: Event) => {
     const v = video.current;
     const [x, y, phase, buttons] = (event as CustomEvent<number[]>).detail ?? [];
-    if (!v || !indirectInput.current || drawer || desktopBlocked || input.mode === "view" || message !== "연결됨" ||
+    if (!v || !indirectInput.current ||
         !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const [clientX, clientY] = nativeViewportPoint(x, y);
+    const press = indirectLauncherPress.current;
+    const hit = !mouseButtons.current ? document.elementFromPoint(clientX, clientY) : null;
+    const launcher = phase === 1 || phase === 2 ? hit?.closest<HTMLButtonElement>("button") : null;
+    if (phase === 1) {
+      clearTimeout(press?.timer);
+      indirectLauncherPress.current = !mouseButtons.current && buttons === 1 && launcher &&
+        (launcher === floatingButton.current || launcher === keyboardButton.current)
+        ? { button: launcher, x: clientX, y: clientY, clicked: false } : null;
+      if (indirectLauncherPress.current) return;
+    } else if (press && !press.fallbackAt && press.timer === undefined) {
+      const moved = Math.hypot(clientX - press.x, clientY - press.y) > 6;
+      if (phase === 2 && !moved && !press.clicked && launcher === press.button) {
+        // Some WKWebView trackpad presses produce a UIKit report but no DOM click.
+        press.timer = window.setTimeout(() => {
+          if (!press.button.isConnected || !press.button.getClientRects().length || press.clicked) return;
+          press.fallbackAt = performance.now();
+          press.button.click();
+        }, 75);
+      } else if (moved || phase >= 2) indirectLauncherPress.current = null;
+      return;
+    }
+    if (drawer || desktopBlocked || input.mode === "view" || message !== "연결됨") return;
     if (phase === 3 || phase === 4) {
       surfaceMousePoint.current = sharedPointer.current = undefined;
       if (phase === 3 && autoPointer) updateMouseButtons(0);
       return;
     }
-    const [clientX, clientY] = nativeViewportPoint(x, y);
-    if (!mouseButtons.current && document.elementFromPoint(clientX, clientY) !== v) {
+    if (!mouseButtons.current && hit !== v) {
       surfaceMousePoint.current = sharedPointer.current = undefined;
       return;
     }
@@ -1420,10 +1443,23 @@ function App({preview, connectionPreview = false, previewAccount}: {
     const compatibilityMouse = (event: MouseEvent) => iPadCompatibilityMouse(event);
     const ready = (event: Event) => { indirectInput.current = (event as CustomEvent).detail === true; };
     const handleTouch = (event: TouchEvent) => screenTouch(event);
+    const launcherClick = (event: MouseEvent) => {
+      const press = indirectLauncherPress.current;
+      if (!press || !event.isTrusted || event.detail === 0 ||
+          ("pointerType" in event && event.pointerType === "touch") ||
+          !(event.target instanceof Node) || !press.button.contains(event.target)) return;
+      clearTimeout(press.timer);
+      press.clicked = true;
+      if (press.fallbackAt !== undefined && performance.now() - press.fallbackAt < 300) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     const touchEvents = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
     document.addEventListener("wheel", handle, { passive: false, capture: true });
     if ("onpointerrawupdate" in window) v.addEventListener("pointerrawupdate", rawMouse);
     if (iPadApp) {
+      document.addEventListener("click", launcherClick, true);
       window.addEventListener("desklink:indirect-ready", ready);
       window.addEventListener("desklink:indirect-pointer", pointer);
       window.addEventListener("desklink:indirect-scroll", scroll);
@@ -1434,6 +1470,9 @@ function App({preview, connectionPreview = false, previewAccount}: {
     }
     for (const name of touchEvents) v.addEventListener(name, handleTouch, { passive: false });
     return () => {
+      document.removeEventListener("click", launcherClick, true);
+      clearTimeout(indirectLauncherPress.current?.timer);
+      indirectLauncherPress.current = null;
       document.removeEventListener("wheel", handle, true);
       v.removeEventListener("pointerrawupdate", rawMouse);
       window.removeEventListener("desklink:indirect-ready", ready);

@@ -174,11 +174,12 @@ export function ConnectionWindow({ host, steps, relay, rebooting, reconnecting, 
       {conflict && (
         <div className="connectionConflictActions">
           {conflict.canJoin && <GlassControlButton className="deskButton primary"
-            onClick={() => selectChoice("join")}><Icon name="keyboard" size={19}/>함께 제어</GlassControlButton>}
-          {conflict.canView && (conflict.canJoin
-            ? <button type="button" className="deskButton" onClick={() => selectChoice("view")}><Icon name="eye" size={19}/>함께 보기</button>
-            : <GlassControlButton className="deskButton primary"
-                onClick={() => selectChoice("view")}><Icon name="eye" size={19}/>함께 보기</GlassControlButton>)}
+            aria-label="함께 보기" aria-describedby={replaceDetailId + "-shared"} onClick={() => selectChoice("join")}>
+            <Icon name="keyboard" size={19}/>
+            <span>함께 보기<small id={replaceDetailId + "-shared"}>연결을 유지하고 두 기기에서 조작합니다.</small></span>
+          </GlassControlButton>}
+          {!conflict.canJoin && conflict.canView && <GlassControlButton className="deskButton primary"
+            onClick={() => selectChoice("view")}><Icon name="eye" size={19}/>보기 전용</GlassControlButton>}
           <button type="button" className="deskButton connectionReplace" aria-label="이 기기로 전환"
             aria-describedby={replaceDetailId} onClick={() => selectChoice("replace")}>
             <Icon name="link" size={19}/>

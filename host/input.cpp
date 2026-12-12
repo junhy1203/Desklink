@@ -663,6 +663,8 @@ class SharedInput {
     std::array<unsigned, 512> keys{};
     std::array<unsigned, 3> buttons{};
     unsigned helpers = 0;
+    DWORD pointerOwner = 0;
+    unsigned pointerButtons = 0;
   } local;
   HANDLE mutex = nullptr, mapping = nullptr;
 
@@ -777,6 +779,9 @@ int main(int argc, char **argv) {
                           ES_SYSTEM_REQUIRED);
   std::array<bool, 512> keys{};
   std::array<bool, 3> buttons{};
+  // Keep the single Windows cursor with the helper whose button is being held.
+  // Other helpers still send key, touch, pen, and button state changes.
+  const DWORD helperID = GetCurrentProcessId();
   TouchScreen touch;
   puts(touch.initialize() ? "touch-independent\ntouch-ready" : "touch-error");
   fflush(stdout);
@@ -795,6 +800,33 @@ int main(int argc, char **argv) {
                         MOUSEEVENTF_RIGHTDOWN};
   const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
                       MOUSEEVENTF_RIGHTUP};
+  DWORD checkedOwner = 0;
+  ULONGLONG nextOwnerCheck = 0;
+  const auto ownsPointer = [&] {
+    auto &state = *shared.state;
+    if (!state.pointerOwner || state.pointerOwner == helperID) return true;
+    const ULONGLONG now = GetTickCount64();
+    if (state.pointerOwner == checkedOwner && now < nextOwnerCheck) return false;
+    checkedOwner = state.pointerOwner;
+    nextOwnerCheck = now + 250;
+    HANDLE owner = OpenProcess(SYNCHRONIZE, FALSE, checkedOwner);
+    const bool ended = owner ? WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 : GetLastError() == ERROR_INVALID_PARAMETER;
+    if (owner) CloseHandle(owner);
+    if (!ended) return false;
+    for (unsigned i = 0; i < buttons.size(); ++i)
+      if ((state.pointerButtons & (1u << i)) && state.buttons[i] && !--state.buttons[i]) mouse(up[i]);
+    state.pointerOwner = 0;
+    state.pointerButtons = 0;
+    return true;
+  };
+  const auto updatePointerOwner = [&] {
+    if (!ownsPointer()) return;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < buttons.size(); ++i)
+      if (buttons[i]) mask |= 1u << i;
+    shared.state->pointerOwner = mask ? helperID : 0;
+    shared.state->pointerButtons = mask;
+  };
   auto release = [&] {
     lastMotion.reset();
     pen.release();
@@ -815,6 +847,7 @@ int main(int argc, char **argv) {
           setHeld(buttons[i], holders, false);
         pendingRelease |= buttons[i];
       }
+    updatePointerOwner();
   };
   Event e{};
   uint32_t position = 0;
@@ -929,10 +962,14 @@ int main(int argc, char **argv) {
       if (sent == 1) emit(typing[1]);
       if (!sent) reportBlockedInput();
     } else if (e.op == 1 && positioned) {
+      std::lock_guard lock(shared);
+      if (!ownsPointer()) { lastMotion.reset(); continue; }
       if (reportMouse(touch.moveMouse([&] { return emit(move); }, mouseTarget)))
         lastMotion = AbsoluteMousePosition{e.seq, move, mouseTarget};
     } else if (e.op == 6) {
       lastMotion.reset();
+      std::lock_guard lock(shared);
+      if (!ownsPointer()) continue;
       reportMouse(touch.moveMouse([&] {
         return mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE, std::clamp(e.x, -2048, 2048),
                      std::clamp(e.y, -2048, 2048));
@@ -946,15 +983,20 @@ int main(int argc, char **argv) {
           std::lock_guard lock(shared);
           auto &holders = shared.state->buttons[b];
           const bool transition = updateHeld(buttons[b], holders, pressed);
-          if (positioned && transition) {
+          const bool moveToButton = positioned && ownsPointer();
+          if (!ownsPointer()) lastMotion.reset();
+          if (moveToButton && transition) {
             ok = sendAtPointer(mouseInput(pressed ? down[b] : up[b]));
             if (!ok) reportBlockedInput();
-          } else if (positioned && (!lastMotion || lastMotion->sequence <= e.seq)) {
+          } else if (moveToButton && (!lastMotion || lastMotion->sequence <= e.seq)) {
             ok = touch.moveMouse([&] { return emit(move); }, mouseTarget);
           } else if (transition) {
             ok = mouse(pressed ? down[b] : up[b]);
           }
-          if (ok) setHeld(buttons[b], holders, pressed);
+          if (ok) {
+            setHeld(buttons[b], holders, pressed);
+            updatePointerOwner();
+          }
         }
         reportMouse(ok);
       }
@@ -970,7 +1012,9 @@ int main(int argc, char **argv) {
       if (!ok) release();
     } else if (e.op == 4) {
       const auto delta = std::clamp(e.y, -1200, 1200);
-      if (wheelAtPoint) {
+      std::lock_guard lock(shared);
+      if (!ownsPointer()) lastMotion.reset();
+      if (wheelAtPoint && ownsPointer()) {
         if (!sendAtPointer(mouseInput(MOUSEEVENTF_WHEEL, 0, 0, delta))) reportBlockedInput();
       } else {
         mouse(MOUSEEVENTF_WHEEL, 0, 0, delta);
@@ -987,6 +1031,7 @@ int main(int argc, char **argv) {
       setHeld(keys[i], shared.state->keys[i], false);
     for (unsigned i = 0; i < buttons.size(); ++i)
       setHeld(buttons[i], shared.state->buttons[i], false);
+    updatePointerOwner();
     if (--shared.state->helpers == 0 && lockAtEnd) LockWorkStation();
   }
   return 0;

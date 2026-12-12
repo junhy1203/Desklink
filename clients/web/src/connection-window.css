@@ -128,7 +128,7 @@
 
 .connectionConflictActions .deskButton svg { flex: none; }
 .connectionConflictActions .connectionReplace { color: var(--danger); }
-.connectionReplace small {
+.connectionConflictActions small {
   display: block;
   margin-block-start: 2px;
   color: var(--muted);
