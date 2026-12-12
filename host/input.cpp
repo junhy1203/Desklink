@@ -664,6 +664,7 @@ class SharedInput {
     std::array<unsigned, 3> buttons{};
     unsigned helpers = 0;
     DWORD pointerOwner = 0;
+    unsigned pointerButtons = 0;
   } local;
   HANDLE mutex = nullptr, mapping = nullptr;
 
@@ -781,11 +782,6 @@ int main(int argc, char **argv) {
   // Keep the single Windows cursor with the helper whose button is being held.
   // Other helpers still send key, touch, pen, and button state changes.
   const DWORD helperID = GetCurrentProcessId();
-  const auto ownsPointer = [&] { return !shared.state->pointerOwner || shared.state->pointerOwner == helperID; };
-  const auto updatePointerOwner = [&] {
-    if (!ownsPointer()) return;
-    shared.state->pointerOwner = std::any_of(buttons.begin(), buttons.end(), [](bool held) { return held; }) ? helperID : 0;
-  };
   TouchScreen touch;
   puts(touch.initialize() ? "touch-independent\ntouch-ready" : "touch-error");
   fflush(stdout);
@@ -804,6 +800,33 @@ int main(int argc, char **argv) {
                         MOUSEEVENTF_RIGHTDOWN};
   const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
                       MOUSEEVENTF_RIGHTUP};
+  DWORD checkedOwner = 0;
+  ULONGLONG nextOwnerCheck = 0;
+  const auto ownsPointer = [&] {
+    auto &state = *shared.state;
+    if (!state.pointerOwner || state.pointerOwner == helperID) return true;
+    const ULONGLONG now = GetTickCount64();
+    if (state.pointerOwner == checkedOwner && now < nextOwnerCheck) return false;
+    checkedOwner = state.pointerOwner;
+    nextOwnerCheck = now + 250;
+    HANDLE owner = OpenProcess(SYNCHRONIZE, FALSE, checkedOwner);
+    const bool ended = owner ? WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 : GetLastError() == ERROR_INVALID_PARAMETER;
+    if (owner) CloseHandle(owner);
+    if (!ended) return false;
+    for (unsigned i = 0; i < buttons.size(); ++i)
+      if ((state.pointerButtons & (1u << i)) && state.buttons[i] && !--state.buttons[i]) mouse(up[i]);
+    state.pointerOwner = 0;
+    state.pointerButtons = 0;
+    return true;
+  };
+  const auto updatePointerOwner = [&] {
+    if (!ownsPointer()) return;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < buttons.size(); ++i)
+      if (buttons[i]) mask |= 1u << i;
+    shared.state->pointerOwner = mask ? helperID : 0;
+    shared.state->pointerButtons = mask;
+  };
   auto release = [&] {
     lastMotion.reset();
     pen.release();
