@@ -1,10 +1,26 @@
 import AuthenticationServices
 import AVFAudio
 import GameController
+import OSLog
 import Security
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import WebKit
+
+private let authenticationLog = Logger(subsystem: "site.junhyuk.desklink.ipad", category: "Authentication")
+
+private enum LoginHandoffError: Error {
+    case unsupported
+}
+
+private final class LoginRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+private let loginHandoffSession = URLSession(configuration: .ephemeral, delegate: LoginRedirectDelegate(), delegateQueue: nil)
 
 @main
 final class DesklinkApp: UIResponder, UIApplicationDelegate {
@@ -133,7 +149,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: .mixWithOthers)
             audioCapability = " DesklinkAudio/1"
         } catch { }
-        config.applicationNameForUserAgent = "DesklinkiPad/1.0 DesklinkOAuth/2 DesklinkKeys/1 DesklinkNativeVersion/\(version)\(audioCapability)"
+        // Use the existing Word bridge while the Desk server handoff is unavailable in production.
+        config.applicationNameForUserAgent = "DesklinkiPad/1.0 DesklinkKeys/1 DesklinkNativeVersion/\(version)\(audioCapability)"
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
@@ -396,19 +413,37 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
 
     private func authorize(_ source: URL) {
-        guard authentication == nil, let state = DesklinkPolicy.randomState(),
-              let url = DesklinkPolicy.loginURL(from: source, state: state) else { return }
+        guard authentication == nil, let secret = DesklinkPolicy.randomState() else { return }
+        let serverHandoff = DesklinkPolicy.portalOrigin.owns(source)
+        let state = serverHandoff ? DesklinkPolicy.handoffChallenge(secret) : secret
+        guard let url = DesklinkPolicy.loginURL(from: source, state: state, serverHandoff: serverHandoff) else { return }
         let session = ASWebAuthenticationSession(url: url, callbackURLScheme: DesklinkPolicy.callbackScheme) {
             [weak self] callback, error in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.authentication = nil
-                guard let callback, let code = DesklinkPolicy.exchangeCode(from: callback, expectedState: state),
-                      let url = DesklinkPolicy.webLoginReturn(code: code),
-                      self.webView.url.map(DesklinkPolicy.homeOrigin.owns) == true else {
-                    if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
-                        self.dispatch("desklink:feedback", "로그인 응답을 확인할 수 없습니다.")
+                defer { self.authentication = nil }
+                let sessionError = (error as? ASWebAuthenticationSessionError)?.code
+                guard sessionError != .canceledLogin else { return }
+                let code: String?
+                if serverHandoff, self.webView.url.map(DesklinkPolicy.homeOrigin.owns) == true {
+                    do {
+                        code = try await self.claimLogin(proof: secret)
+                    } catch LoginHandoffError.unsupported {
+                        code = callback.flatMap { DesklinkPolicy.exchangeCode(from: $0, expectedState: state) }
+                    } catch {
+                        code = nil
                     }
+                } else if !serverHandoff {
+                    code = callback.flatMap { DesklinkPolicy.exchangeCode(from: $0, expectedState: state) }
+                } else {
+                    code = nil
+                }
+                let trustedPage = self.webView.url.map(DesklinkPolicy.homeOrigin.owns) == true
+                guard let code, let url = DesklinkPolicy.webLoginReturn(code: code), trustedPage else {
+                    authenticationLog.error("Login response unusable (session error: \(sessionError?.rawValue ?? 0, privacy: .public), callback received: \(callback != nil, privacy: .public), exchange code received: \(code != nil, privacy: .public), Desklink page active: \(trustedPage, privacy: .public))")
+                    self.dispatch("desklink:feedback", callback == DesklinkPolicy.failedLoginCallback
+                                  ? "Google 로그인을 완료하지 못했습니다. 다시 시도해 주세요."
+                                  : "로그인 응답을 확인할 수 없습니다.")
                     return
                 }
                 self.load(url)
@@ -420,6 +455,19 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             authentication = nil
             dispatch("desklink:feedback", "Google 로그인 창을 열 수 없습니다.")
         }
+    }
+
+    private func claimLogin(proof: String) async throws -> String? {
+        var request = URLRequest(url: DesklinkPolicy.ipadHandoff, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["proof": proof])
+        let (data, response) = try await loginHandoffSession.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode
+        if status == 404 { throw LoginHandoffError.unsupported }
+        guard status == 200 else { return nil }
+        return try JSONDecoder().decode([String: String].self, from: data)["code"]
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -687,7 +735,7 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
         updateEscapeButton(locked: locked)
         let capturedInput = locked ? next : nil
         if capturedInput === mouse { return }
-        if locked && buttons != 0 { dispatch("desklink:mouse", [0, 0, 0, 0, 1]) }
+        if locked && buttons != 0 { dispatch("desklink:mouse", [0, 0, 0, 0, 2]) }
         mouse?.mouseMovedHandler = nil
         mouse?.scroll.valueChangedHandler = nil
         mouse?.leftButton.pressedChangedHandler = nil

@@ -31,12 +31,22 @@ func (s *sessionDisplays) uacTarget() uacCaptureTarget {
 	return uacCaptureTarget{s.uacExe, s.uacGeneration, s.activeVideo}
 }
 
-func (s *sessionDisplays) activateUAC(generation uint64, route *uacInputRoute) {
+func (s *sessionDisplays) activateUAC(generation uint64, route *uacInputRoute, timestamp uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.uacGeneration == generation && s.inputDesktopAway && !s.uacFailed {
+		route.setRelative(s.relativePointer.Load())
 		s.uac.Store(route)
-		s.setDesktopInputState(desktopInputReady)
+		s.desktopFrameReady("uac", timestamp)
+	}
+}
+
+func (s *sessionDisplays) setRelativePointer(relative bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relativePointer.Store(relative)
+	if route := s.uac.Load(); route != nil {
+		route.setRelative(relative)
 	}
 }
 
@@ -77,6 +87,15 @@ type uacInputRoute struct {
 	clicks   chan [5]byte
 	relative bool
 	cursor   [2]uint16
+}
+
+func (route *uacInputRoute) setRelative(relative bool) {
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	if route.relative != relative {
+		route.held = false
+		route.relative = relative
+	}
 }
 
 func (route *uacInputRoute) accept(event []byte) {
@@ -128,23 +147,32 @@ func (route *uacInputRoute) accept(event []byte) {
 	if x > 65535 || y > 65535 {
 		return
 	}
+	if press && route.held {
+		// An overlapping contact is not an unambiguous confirmation.
+		route.held = false
+		return
+	}
 	if press {
 		route.held = true
 		route.pointer = pointer
 		route.press = [2]uint16{uint16(x), uint16(y)}
 	}
-	if release && route.held && route.pointer == pointer {
-		route.held = false
+	if !press && route.held && route.pointer == pointer && (release || ((op == 8 || op == 13) && flags&3 == 1)) {
 		const clickSlop = 2048
 		dx, dy := int(x)-int(route.press[0]), int(y)-int(route.press[1])
-		if dx >= -clickSlop && dx <= clickSlop && dy >= -clickSlop && dy <= clickSlop {
-			click := [5]byte{uacClick}
-			binary.LittleEndian.PutUint16(click[1:], uint16(x))
-			binary.LittleEndian.PutUint16(click[3:], uint16(y))
-			select {
-			case route.clicks <- click:
-			default:
-			}
+		if dx < -clickSlop || dx > clickSlop || dy < -clickSlop || dy > clickSlop {
+			route.held = false
+			return
+		}
+	}
+	if release && route.held && route.pointer == pointer {
+		route.held = false
+		click := [5]byte{uacClick}
+		binary.LittleEndian.PutUint16(click[1:], uint16(x))
+		binary.LittleEndian.PutUint16(click[3:], uint16(y))
+		select {
+		case route.clicks <- click:
+		default:
 		}
 	}
 }
@@ -186,12 +214,35 @@ func readUACFrame(pipe io.Reader, frame []byte) error {
 	}
 }
 
-func writeUACFrames(ctx context.Context, pipe *os.File, route *uacInputRoute, encoder io.Writer) error {
+type uacFramePipe interface {
+	io.ReadWriter
+	SetDeadline(time.Time) error
+}
+
+func writeUACFrames(ctx context.Context, pipe uacFramePipe, route *uacInputRoute, encoder io.Writer) error {
 	ticker := time.NewTicker(time.Second / uacFPS)
 	defer ticker.Stop()
 	frame := make([]byte, route.size.width*route.size.height*4)
+	// A full-resolution raw frame can block on the encoder pipe. Keep the
+	// worker responsive to clicks without buffering another frame or allowing
+	// a click to advance the video clock. The command owns encoder shutdown.
+	encode := make(chan struct{})
+	encoded := make(chan error, 1)
+	defer close(encode)
+	go func() {
+		for range encode {
+			n, err := encoder.Write(frame)
+			if err == nil && n != len(frame) {
+				err = io.ErrShortWrite
+			}
+			encoded <- err
+		}
+	}()
 	deadline := 3 * time.Second
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		request := route.frameRequest()
 		if err := pipe.SetDeadline(time.Now().Add(deadline)); err != nil {
 			return err
@@ -203,16 +254,26 @@ func writeUACFrames(ctx context.Context, pipe *os.File, route *uacInputRoute, en
 			return err
 		}
 		deadline = 1500 * time.Millisecond
-		if _, err := encoder.Write(frame); err != nil {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		case click := <-route.clicks:
-			if _, err := pipe.Write(click[:]); err != nil {
-				return err
+		encode <- struct{}{}
+		waitFrame, waitTick := encoded, ticker.C
+		for waitFrame != nil || waitTick != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-waitTick:
+				waitTick = nil
+			case err := <-waitFrame:
+				if err != nil {
+					return err
+				}
+				waitFrame = nil
+			case click := <-route.clicks:
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if _, err := pipe.Write(click[:]); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -227,7 +288,8 @@ func writeUACStatus(status string) {
 
 func captureUAC(ctx context.Context, out *capturePublisher, start time.Time, displays *sessionDisplays, target uacCaptureTarget, q Quality, size uacSize, codec string, ready chan<- time.Time) (err error) {
 	raw := size.rawSize()
-	route := &uacInputRoute{size: raw, clicks: make(chan [5]byte, 1)}
+	route := &uacInputRoute{size: raw, clicks: make(chan [5]byte, 1),
+		relative: displays.relativePointer.Load(), cursor: [2]uint16{32768, 32768}}
 	defer func() {
 		displays.finishUAC(target.generation, route, ctx.Err() == nil)
 		if err != nil && ctx.Err() == nil && !errors.Is(err, errUACEnded) {
@@ -287,7 +349,7 @@ func captureUAC(ctx context.Context, out *capturePublisher, start time.Time, dis
 	var seq uint16
 	firstFrame := func() {
 		ready <- time.Now()
-		displays.activateUAC(target.generation, route)
+		displays.activateUAC(target.generation, route, out.clock.timestamp)
 		out.trace.write("capture-backend", "uac")
 		writeUACStatus(fmt.Sprintf("first frame published (%s, %dx%d; raw %dx%d)", codec, size.width, size.height, raw.width, raw.height))
 	}

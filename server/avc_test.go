@@ -125,6 +125,29 @@ func TestPacerBoundsLossBurstsAtHighRates(t *testing.T) {
 	}
 }
 
+func TestPacerShortTailKeepsWireDeadlineWithoutWaitingForFullBatch(t *testing.T) {
+	const payload = videoPacketWireBytes - videoPacketOverhead
+	const tail = 120
+	start := time.Unix(100, 0)
+	for _, relay := range []bool{false, true} {
+		p := videoPacer{bytesPerSecond: 25_000_000, avoidBursts: true, relayed: relay}
+		p.beginFrame(time.Second/75, true, false, 20*videoPacketWireBytes+tail+videoPacketOverhead)
+		// Isolate the last two packets with a small outstanding pacing debt.
+		p.remainingWire = videoPacketWireBytes + tail + videoPacketOverhead
+		p.next = start.Add(2 * time.Millisecond)
+		reference := p
+		base := reference.delay(start, payload, true)
+		wait := p.delay(start, payload, false)
+		tailTime := time.Duration((tail + videoPacketOverhead) * int64(time.Second) / p.frameRate)
+		if base <= 0 || wait < base+tailTime || wait > base+tailTime+time.Nanosecond {
+			t.Fatalf("relay=%v wait=%v, wire deadline=%v + tail=%v", relay, wait, base, tailTime)
+		}
+		if wait := p.delay(start.Add(wait), tail, true); wait > 0 || p.remainingWire != 0 {
+			t.Fatalf("relay=%v extra marker wait=%v, remaining=%d", relay, wait, p.remainingWire)
+		}
+	}
+}
+
 func TestPacerSpreadsSmallAV1FramesDuringLoss(t *testing.T) {
 	const videoPayload = 1188
 	const packets = 40
@@ -307,6 +330,35 @@ func TestDirectSpreadPacerReturnsToSmallerBatchesWhenWakeupsRecover(t *testing.T
 	}
 	if got := firstWait(woke.Add(pacerBatchHold)); got != 4 {
 		t.Fatalf("direct burst after cooldown: %d packets, want 4", got)
+	}
+}
+
+func TestSpreadPacerDoesNotAccumulateLateWakeupsOnSmallPictures(t *testing.T) {
+	const period = time.Second / 60
+	const packets = 72
+	const overshoot = 800 * time.Microsecond
+	for _, relay := range []bool{false, true} {
+		p := videoPacer{bytesPerSecond: 32_000_000, avoidBursts: true, relayed: relay}
+		p.beginFrame(period, false, true, packets*videoPacketWireBytes)
+		start := time.Unix(1, 0)
+		now := start
+		burst := 0
+		for i := range packets {
+			if wait := p.delay(now, 1188, i == packets-1); wait > 0 {
+				deadline := now.Add(wait)
+				now = deadline.Add(overshoot)
+				p.recordWakeup(deadline, now)
+				burst = 0
+			}
+			burst++
+			if burst > 16 || (!relay && burst > 12) {
+				t.Fatalf("relay=%v: burst of %d packets", relay, burst)
+			}
+		}
+		window := time.Duration(packets * videoPacketWireBytes * int64(time.Second) / p.frameRate)
+		if elapsed := now.Sub(start); elapsed > window+2*overshoot || elapsed < window-2*time.Millisecond {
+			t.Fatalf("relay=%v: elapsed %v for %v window", relay, elapsed, window)
+		}
 	}
 }
 
@@ -524,6 +576,40 @@ func TestFrameHandoffCancelsStuckPicture(t *testing.T) {
 	capture.finishFrame()
 	if ctx.Err() == nil {
 		t.Fatal("an incomplete picture blocked the handoff")
+	}
+}
+
+func TestHandoffReleasesBlockedTransport(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	child, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	capture := videoCapture{stop: stop, done: done, boundary: new(captureBoundary),
+		sessionStart: time.Now().Add(-transportWriteTimeout), abortTransport: func(age time.Duration) {
+			if age < transportWriteTimeout || child.Err() == nil {
+				t.Error("aborted before the blocked capture's deadline")
+			}
+			cancel()
+		}}
+	capture.boundary.begin()
+	capture.writeStarted.Store(1)
+	go func() {
+		<-ctx.Done() // The track is released by session ICE teardown, not child cancellation.
+		done <- ctx.Err()
+	}()
+	finished := make(chan struct{})
+	go func() {
+		capture.finishFrame()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		if ctx.Err() == nil {
+			t.Fatal("handoff returned with the old writer still active")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handoff blocked the transport watchdog")
 	}
 }
 

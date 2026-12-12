@@ -2,7 +2,7 @@
 import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { GlassControlButton } from "./glass-control-button";
 import { createRoot } from "react-dom/client";
-import { Session, touchKeepsMousePosition, type ConnectionChoice, type Metrics, type ViewerSession } from "./session";
+import { Session, presentedFrameCount, touchKeepsMousePosition, type ConnectionChoice, type Metrics, type ViewerSession } from "./session";
 import { languageHoldMs, scans } from "./keys";
 import { iPadApp, iPadViewer, loadQualityOptions, onlineApp, saveQualityOptions, settings, type Options } from "./cloud";
 import { QualityPanel, ResolutionSetting } from "./panels";
@@ -23,9 +23,10 @@ function nativeControl(action: "mouse" | "session", value: string) {
 import { Dashboard, type DashboardAccount } from "./dashboard";
 import { FloatingControl } from "./floating-control";
 import { closedKeyboard, KeyboardLauncher, VirtualKeyboard, type KeyboardPanelState, type KeyboardPlacement, type VirtualStroke } from "./virtual-keyboard";
-import { Lens, prepareSessionGlass } from "./glass";
+import { Lens, prepareSessionGlass, presentSessionGlass } from "./glass";
 import { Icon, Logo, useTheme } from "./design";
 import { Manager } from "./host-dashboard";
+import { HostSettings } from "./host-settings";
 import { useClipboardSync } from "./clipboard";
 import { directKey } from "./peer-security";
 import { sessionTabs, useAnchoredPanelMotion, useDrawerPages } from "./session-drawer";
@@ -77,7 +78,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
     connectionPreview && new URLSearchParams(location.search).get("scenario") === "conflict-view" ? "conflict-view" : "success");
   const [, setTheme] = useTheme();
   const [displayMode, setDisplayMode] = useState<"device" | "host" | "custom">("device");
-  const customDisplay = useRef<{ view: "fit" | "actual" | "fill" | "zoom"; zoom: number; resolution: string } | undefined>(undefined);
+  const customDisplay = useRef<{ zoom: number; resolution: string } | undefined>(undefined);
   const closeMenu = useRef<HTMLButtonElement>(null);
   const [savedInput, setInput] = useState<InputOptions>(() => {
     try {
@@ -97,7 +98,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const [peer, setPeer] = useState(""),
     [drawer, setDrawer] = useState(false),
     [visualState, setVisualState] = useState("영상 대기");
-  const [touchStatus,setTouchStatus]=useState("호스트 터치 지원 확인 중");
+  const [touchStatus,setTouchStatus]=useState("터치 지원 확인 중");
   const [keyboardNotice, setKeyboardNotice] = useState("");
   const [imeKorean, setIMEKorean] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
@@ -112,7 +113,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
   });
   const [rotated, rotate] = useState(false),
     [audible, setAudible] = useState(false);
-  const [viewSize, setViewSize] = useState<"fit" | "actual" | "fill" | "zoom">("fit");
+
   const [zoom, setZoom] = useState(1);
   const [firstVideo, setFirstVideo] = useState(false);
   const nativeSession = useRef(false);
@@ -127,7 +128,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const [lockEnd, setLockEnd] = useState(false);
   const [privacy, setPrivacy] = useState(false),
     [hostMute, setHostMute] = useState(false);
-  const [access, setAccess] = useState<{ clipboard: boolean; hostChanges: boolean }>();
+  const [access, setAccess] = useState<{ clipboard: boolean; hostChanges: boolean; hostSettings: boolean }>();
   const contacts = useRef(new Map<number, DirectContact>());
   const touchIndicators = useRef<HTMLDivElement>(null);
   const mouseButtons = useRef(0);
@@ -182,8 +183,15 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const captureOptions = captureCursor === undefined ? options : { ...options, hideCursor: !captureCursor };
   const [code, setCode] = useState(""),
     [busy, setBusy] = useState(false),
-    [message, setMessage] = useState("연결 대기"),
-    [metrics, setMetrics] = useState<Metrics>({});
+    [message, setMessage] = useState("연결 대기");
+  // Keep measuring for stall detection even when no statistics are on screen.
+  const latestMetrics = useRef<Metrics>({});
+  const [, setMetrics] = useState<Metrics>({});
+  const metrics = latestMetrics.current;
+  const metricsVisible = useRef(false);
+  useLayoutEffect(() => {
+    metricsVisible.current = drawer || showDiagnostics;
+  }, [drawer, showDiagnostics]);
   const [conflict, setConflict] = useState<{ canView: boolean; canJoin: boolean }>();
   const [connectionSteps, setConnectionSteps] = useState<string[]>([]);
   const [connectionHandoff, setConnectionHandoff] = useState<ConnectionHandoff>();
@@ -195,6 +203,17 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const remoteSurfaceActive = busy && !showConnection && !exit;
   const stageVisible = busy || Boolean(exit || bootTarget || connectionFailure);
   const waitingForRestart = exit?.phase === "waiting";
+  const previewQuality = useRef(import.meta.env.DEV && !!preview &&
+    location.pathname === "/session-preview" && location.search === "?panel=quality");
+  useEffect(() => {
+    if (previewQuality.current) void connect("preview", "테스트 PC");
+  }, []);
+  useEffect(() => {
+    if (!previewQuality.current || !connectionReady || connectionWindowVisible) return;
+    previewQuality.current = false;
+    openSessionSettings();
+  }, [connectionReady, connectionWindowVisible]);
+
   useLayoutEffect(() => {
     const relay = connectionRelay.current;
     setConnectionWindowVisible(showConnection);
@@ -268,6 +287,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
   const video = useRef<HTMLVideoElement>(null),
     stage = useRef<HTMLElement>(null),
     session = useRef<ViewerSession | null>(null);
+  useEffect(() => { session.current?.setRelativePointer?.(locksMouse); }, [locksMouse]);
   useLayoutEffect(() => {
     if (!bootTarget || !connectionReady || !session.current) return;
     rebootedSession.current = session.current;
@@ -405,7 +425,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
       if (session.current !== candidate) return;
       const value = JSON.parse(raw);
       if (typeof value.clipboard === "boolean" && typeof value.hostChanges === "boolean")
-        setAccess({ clipboard: value.clipboard, hostChanges: value.hostChanges });
+        setAccess({ clipboard: value.clipboard, hostChanges: value.hostChanges, hostSettings: value.hostSettings === true });
       if (typeof value.hostVersion === "string" && /^\d+\.\d+\.\d+$/.test(value.hostVersion))
         setRemoteHostVersion(value.hostVersion);
     }).catch(() => { /* Legacy hosts do not report permissions. */ });
@@ -453,10 +473,9 @@ function App({preview, connectionPreview = false, previewAccount}: {
     function resize() {
       if (!v) return;
       const fit = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight);
-      const scale = viewSize === "actual" && Number.isFinite(fit) && fit > 0
+      const scale = displayMode === "host" && Number.isFinite(fit) && fit > 0
         ? 1 / (fit * devicePixelRatio)
-        : viewSize === "fill" && fit > 0 ? Math.max(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight) / fit
-        : viewSize === "zoom" ? zoom : 1;
+        : displayMode === "custom" ? zoom : 1;
       v.style.setProperty("--view-scale", String(scale));
     }
     const observe = new ResizeObserver(resize);
@@ -464,23 +483,30 @@ function App({preview, connectionPreview = false, previewAccount}: {
     v.addEventListener("resize", resize);
     resize();
     return () => { observe.disconnect(); v.removeEventListener("resize", resize); };
-  }, [busy, viewSize, zoom, rotated]);
+  }, [busy, displayMode, zoom, rotated]);
   useEffect(() => {
     const v = video.current;
     if (!busy || !v) return;
     let id = 0,
       seen = false,
-      previous = -1;
+      previous = 0;
     const hold = window.setInterval(() => {
       if (session.current?.keepsTouchAlive) return;
       const first = contacts.current.values().next().value;
       if (first && !first.pen) sendFinger(first, 1);
     }, 50);
-    frameDisplayDelay.current = undefined;
-    frameDelaySamples.current = [];
     let delaySampleIndex = 0;
-    const frame: VideoFrameRequestCallback = (_time, metadata) => {
+    const clearDelays = () => {
+      frameDisplayDelay.current = undefined;
+      frameDelaySamples.current.length = 0;
+      delaySampleIndex = 0;
+    };
+    clearDelays();
+    document.addEventListener("visibilitychange", clearDelays);
+    v.addEventListener("emptied", clearDelays);
+    const frame: VideoFrameRequestCallback = (now, metadata) => {
       seen = true;
+      if (now - lastFrame.current > 2000 && frameDelaySamples.current.length) clearDelays();
       lastFrame.current = performance.now();
       let displayDelay: number | undefined;
       if (metadata.receiveTime !== undefined && metadata.expectedDisplayTime >= metadata.receiveTime) {
@@ -492,19 +518,20 @@ function App({preview, connectionPreview = false, previewAccount}: {
       }
       session.current?.videoPresented(displayDelay, metadata.rtpTimestamp, metadata);
       id = v.requestVideoFrameCallback(frame);
+      presentSessionGlass(v, now);
     };
     if (v.requestVideoFrameCallback) id = v.requestVideoFrameCallback(frame);
     const tick = setInterval(() => {
       if (document.hidden) return;
-      if (
-        !("requestVideoFrameCallback" in HTMLVideoElement.prototype) &&
-        v.currentTime !== previous &&
-        v.readyState >= 2
-      ) {
-        previous = v.currentTime;
-        lastFrame.current = performance.now();
-        session.current?.videoPresented();
-        seen = true;
+      if (!v.requestVideoFrameCallback && v.readyState >= 2) {
+        // A MediaStream's playback clock may advance while its picture is frozen.
+        const progress = presentedFrameCount(v) ?? v.currentTime;
+        if (progress > previous) {
+          lastFrame.current = performance.now();
+          session.current?.videoPresented();
+          seen = true;
+        }
+        previous = progress;
       }
       const now = performance.now(),
         gap = now - lastFrame.current;
@@ -525,6 +552,8 @@ function App({preview, connectionPreview = false, previewAccount}: {
     return () => {
       clearInterval(tick);
       clearInterval(hold);
+      document.removeEventListener("visibilitychange", clearDelays);
+      v.removeEventListener("emptied", clearDelays);
       if (id) v.cancelVideoFrameCallback(id);
     };
   }, [busy]);
@@ -573,7 +602,8 @@ function App({preview, connectionPreview = false, previewAccount}: {
     setConnectionFailure(undefined);
     setMessage("연결 준비 중");
     setConnectionSteps(afterRestart ? [bootStatus, "연결 준비 중"] : ["연결 준비 중"]);
-    setMetrics({});
+    latestMetrics.current = {};
+    setMetrics(latestMetrics.current);
     setBusy(true);
     setViewOnly(false);
     setSharedCursor(false);
@@ -582,8 +612,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
     setDrawer(false);
     setAudible(true);
     rotate(false);
-    setViewSize(options.resolution === "native" ? "actual" : "fit");
-    setDisplayMode(options.resolution === "auto" ? "device" : options.resolution === "native" ? "host" : "custom");
+    setDisplayMode(options.resolution === "native" ? "host" : "device");
     customDisplay.current = undefined;
     setZoom(1);
     setFirstVideo(false);
@@ -594,7 +623,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
     setPrivacy(false);
     setHostMute(false);
     setPeer(name);
-    setTouchStatus("호스트 터치 지원 확인 중");
+    setTouchStatus("터치 지원 확인 중");
     clearTimeout(keyboardNoticeTimer.current);
     setKeyboardNotice("");
     setIMEKorean(false);
@@ -661,7 +690,10 @@ function App({preview, connectionPreview = false, previewAccount}: {
           recordConnectionStep(status === "연결됨" ? "첫 화면을 기다리는 중" : status);
         },
         endConnection,
-        setMetrics,
+        next => {
+          latestMetrics.current = next;
+          if (metricsVisible.current) setMetrics(next);
+        },
         () => {
           setAudible(false);
           setNotice("호스트 오디오를 재생할 수 없습니다.");
@@ -677,11 +709,15 @@ function App({preview, connectionPreview = false, previewAccount}: {
         (blocked, localRequired) => {
           setDesktopBlocked(blocked);
           setLocalDesktopRequired(localRequired);
-          if (blocked) stopMouseCapture();
+          // Keep pointer lock through a verified prompt. Clear pressed inputs,
+          // but don't require a second browser gesture to regain game control.
+          if (localRequired) stopMouseCapture();
+          else if (blocked) release();
         },
         () => setSharedCursor(true),
       );
       session.current = candidate;
+      candidate.setRelativePointer?.(locksMouse);
       setCode("");
       const key = onlineApp || preview ? undefined : await directKey(target);
       if (session.current !== candidate) return;
@@ -744,7 +780,6 @@ function App({preview, connectionPreview = false, previewAccount}: {
     } else if (span > 0 && t.pinch > 0 && span !== t.pinch) {
       const ratio = span / t.pinch;
       setDisplayMode("custom");
-      setViewSize("zoom");
       setZoom(value => Math.min(4, Math.max(1, value * ratio)));
     }
     t.centerX = x;
@@ -868,6 +903,10 @@ function App({preview, connectionPreview = false, previewAccount}: {
   function cancelDirectContact(id: number) {
     const contact = contacts.current.get(id);
     if (!contact) return;
+    if (session.current?.securePrompt) {
+      release();
+      return;
+    }
     contacts.current.delete(id);
     contact.indicator?.remove();
     if (contact.pen) session.current?.send(13, contact.x, contact.y, 2);
@@ -969,6 +1008,11 @@ function App({preview, connectionPreview = false, previewAccount}: {
   });
   function cancelPointer(e: React.PointerEvent<HTMLVideoElement>) {
     if (e.pointerType === "touch" && gameScreenTouch()) return;
+    if (session.current?.securePrompt && (contacts.current.has(e.pointerId) ||
+        (e.pointerType === "mouse" && mouseButtons.current !== 0))) {
+      release();
+      return;
+    }
     if (!autoPointer) {
       release();
       return;
@@ -1201,6 +1245,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
     session.current?.moveGameMouse(rotated ? dy : dx, rotated ? -dx : dy);
   }
   function capturedMouseInput(dx: number, dy: number, buttons?: number) {
+    if (desktopBlocked) return false;
     if (buttons !== undefined && (buttons & 6) === 6) {
       openSessionSettings();
       return false;
@@ -1269,6 +1314,11 @@ function App({preview, connectionPreview = false, previewAccount}: {
     // arrive after the next lock request has already begun.
     if (!data || !mouseCapture.current.active) return;
     const [dx, dy, buttons, wheel, buttonEdge] = data;
+    if (buttonEdge === 2) {
+      // Native pointer cancellation or device replacement is not a click.
+      release();
+      return;
+    }
     if (!capturedMouseInput(dx, dy, buttonEdge === 0 ? undefined : buttons)) return;
     if (wheel && Number.isFinite(wheel)) {
       const fallback = wheelFallback.current;
@@ -1314,7 +1364,10 @@ function App({preview, connectionPreview = false, previewAccount}: {
     if (drawer || desktopBlocked || input.mode === "view" || message !== "연결됨") return;
     if (phase === 3 || phase === 4) {
       surfaceMousePoint.current = sharedPointer.current = undefined;
-      if (phase === 3 && autoPointer) updateMouseButtons(0);
+      if (phase === 3 && autoPointer) {
+        if (session.current?.securePrompt && mouseButtons.current) release();
+        else updateMouseButtons(0);
+      }
       return;
     }
     if (!mouseButtons.current && hit !== v) {
@@ -1616,9 +1669,12 @@ function App({preview, connectionPreview = false, previewAccount}: {
       if (down && !e.repeat && !nativeLanguage) toggleIME("web");
       return;
     }
+    // A shortcut stays a scan-code press even if its modifier is released first.
+    const keys = pressedKeys.current;
     if (
       !mouseCapture.current?.active &&
       input.layout === "local" &&
+      !keys.has(code) &&
       !e.ctrlKey &&
       !e.altKey &&
       !e.metaKey &&
@@ -1633,7 +1689,6 @@ function App({preview, connectionPreview = false, previewAccount}: {
     const scan = scans[code];
     if (!scan) return;
     e.preventDefault();
-    const keys = pressedKeys.current;
     if (down) {
       if (e.repeat || keys.has(code)) return;
       keys.add(code);
@@ -1738,12 +1793,14 @@ function App({preview, connectionPreview = false, previewAccount}: {
     gesture.releasedAt = performance.now();
     if (pendingPower.current) runPowerCountdown(gesture.releasedAt);
   }
+  const settingsSession = access?.hostSettings && connected && drawer && input.mode !== "view" && !desktopBlocked
+    ? session.current : null;
   const sortedFrameDelays = showDiagnostics || (drawer && toolPage === "network")
     ? frameDelaySamples.current.slice().sort((a, b) => a - b)
     : [];
   const frameDelay95 = sortedFrameDelays[Math.ceil(sortedFrameDelays.length * 0.95) - 1];
   const inputSettings = <InputPanel value={input} change={changeInput}
-    cursorLabel={localAutoCursor ? "커서 표시" : "호스트 커서 표시"}
+    cursorLabel={localAutoCursor ? "커서 표시" : "원격 커서 표시"}
     cursorVisible={!directTouch && !options.hideCursor} cursorLocked={directTouch}
     changeCursor={visible => setOptions(current => ({...current, hideCursor: !visible}))}/>;
   return (
@@ -1870,7 +1927,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
                 <dd>최근 {value(metrics.recentLoss, 2)}% · 누적 {value(metrics.loss, 2)}%</dd>
               </div>
               <div><dt>네트워크 전송 속도</dt>
-                <dd>호스트 송출 {value(metrics.hostMbps, 1)} · 이 기기 수신 {value(metrics.networkMbps, 1)} Mbps</dd>
+                <dd>송출 {value(metrics.hostMbps, 1)} · 수신 {value(metrics.networkMbps, 1)} Mbps</dd>
               </div>
               <div><dt>프레임</dt>
                 <dd>수신 {value(metrics.receivedFPS)} · 디코딩 {value(metrics.fps)} · 표시 {value(metrics.presentedFPS)} FPS</dd>
@@ -1977,7 +2034,7 @@ function App({preview, connectionPreview = false, previewAccount}: {
                 <div className="dockConnectionActions">
                   {(Object.keys(powerActions) as Array<keyof typeof powerActions>).map(action => {
                     const {verb, icon} = powerActions[action];
-                    const label = `호스트 ${verb}`;
+                    const label = `PC ${verb}`;
                     return <GlassControlButton key={action} type="button" className={`deskIcon ${action === "shutdown" ? "dockShutdown" : "dockRestart"}`}
                       aria-label={label} title={label} disabled={powerDisabled} onClick={event => {
                         powerTrigger.current = event.currentTarget;
@@ -2024,19 +2081,17 @@ function App({preview, connectionPreview = false, previewAccount}: {
                   const {width, height, fps} = settings({...options, resolution:"auto"}, video.current ?? undefined);
                   return {width, height, fps};
                 }}/>}
-              <Segments label="화면 설정" value={displayMode} options={[["device","이 기기","client"],["host","호스트 기기","computer"],["custom","직접 설정","settings"]]} change={mode => {
+              <Segments label="화면 설정" value={displayMode} options={[["device","화면 맞춤","client"],["host","실제 크기","computer"],["custom","직접 설정","settings"]]} change={mode => {
                 release();
-                if (displayMode === "custom" || !customDisplay.current) customDisplay.current = {view:viewSize, zoom, resolution:options.resolution};
+                if (displayMode === "custom" || !customDisplay.current) customDisplay.current = {zoom, resolution:options.resolution};
                 setDisplayMode(mode);
                 const saved = customDisplay.current;
-                setViewSize(mode === "custom" ? saved.view : mode === "host" ? "actual" : "fit");
-                if (mode === "custom") setZoom(saved.zoom);
+                setZoom(mode === "custom" ? saved.zoom : 1);
                 setOptions({...options, resolution:mode === "custom" ? saved.resolution : mode === "host" ? "native" : "auto"});
               }}/>
               <div className="dockCustom" data-open={displayMode === "custom"} inert={displayMode !== "custom"}><div><div>
-                <Segments label="화면 배율" value={viewSize === "zoom" ? "fit" : viewSize} options={[["fit","화면 맞춤"],["actual","실제 크기"],["fill","화면 채우기"]]} change={next => { release(); setViewSize(next); }}/>
                 <ResolutionSetting value={options.resolution} change={resolution => setOptions({...options,resolution})}/>
-                <ScrubField label="확대" unit="%" value={Math.round((viewSize === "zoom" ? zoom : 1) * 20) * 5} min={100} max={400} step={5} change={percent => { release(); setViewSize("zoom"); setZoom(percent/100); }}/>
+                <ScrubField label="확대" unit="%" value={Math.round(zoom * 20) * 5} min={100} max={400} step={5} change={percent => { release(); setZoom(percent/100); }}/>
               </div></div></div>
             </DockSection>
             <DockSection title="전송 품질">
@@ -2079,24 +2134,25 @@ function App({preview, connectionPreview = false, previewAccount}: {
                     <div><small>지연 시간</small><strong>{value(metrics.rtt)} ms</strong></div>
                     <div><small>FPS</small><strong>{value(metrics.fps)} FPS</strong></div>
                     <div><small>수신 해상도</small><strong>{metrics.width ? metrics.width + " × " + metrics.height : "측정 중"}</strong></div>
-                    <div><small>호스트 송출</small><strong>{value(metrics.hostMbps, 1)} Mbps</strong></div>
-                    <div><small>이 기기 수신</small><strong>{value(metrics.networkMbps, 1)} Mbps</strong></div>
+                    <div><small>송출</small><strong>{value(metrics.hostMbps, 1)} Mbps</strong></div>
+                    <div><small>수신</small><strong>{value(metrics.networkMbps, 1)} Mbps</strong></div>
                     <div><small>코덱</small><strong>{metrics.codec || "측정 중"}</strong></div>
                   </div>
                 </DockSection>
                 <DockSection title="보안">
-                    {([["privacy","호스트 화면 가리기",privacy],["mute","호스트 스피커 음소거",hostMute]] as const).map(([action,label,enabled]) =>
+                    {([["privacy","화면 가리기",privacy],["mute","스피커 음소거",hostMute]] as const).map(([action,label,enabled]) =>
                       <SlidingToggle key={action} label={label} checked={enabled}
                         disabled={input.mode === "view" || message !== "연결됨" || (action === "privacy" && access?.hostChanges === false)}
                         change={next => { void session.current?.tool(action,next).catch(error => setNotice(error.message)); }}/>)}
-                    {privacy && <small>Ctrl + Alt + Shift + F12로 호스트 화면을 복원할 수 있습니다.</small>}
-              <SlidingToggle label="연결 종료 시 호스트 잠금" checked={lockEnd}
+                    {privacy && <small>Ctrl + Alt + Shift + F12로 화면을 복원할 수 있습니다.</small>}
+              <SlidingToggle label="연결 종료 시 PC 잠금" checked={lockEnd}
                   disabled={input.mode === "view" || message !== "연결됨" || access?.hostChanges === false}
                   change={next => { setLockEnd(next); session.current?.send(10, next ? 1 : 0); }}/>
-                  {(access?.clipboard === false || access?.hostChanges === false) && <small>일부 기능은 호스트에서 허용해야 합니다.</small>}
+                  {(access?.clipboard === false || access?.hostChanges === false) && <small>일부 기능은 PC의 계정 메뉴에서 허용해야 합니다.</small>}
                 </DockSection>
+                {settingsSession && toolPage === "network" && <HostSettings session={settingsSession}/>}
                 <DockDetails title="상세 연결 진단">
-              <p>{clientVersionLabel} · Windows 호스트 {remoteHostVersion || "버전 확인 불가"}</p>
+              <p>{clientVersionLabel} · Windows {remoteHostVersion || "버전 확인 불가"}</p>
               <p>{visualState}</p>
               {metrics.srtpCipher && <p>미디어 암호화 · {metrics.srtpCipher}</p>}
               {metrics.dtlsCipher && <p>입력·클립보드 암호화 · {metrics.dtlsCipher}</p>}
@@ -2112,11 +2168,11 @@ function App({preview, connectionPreview = false, previewAccount}: {
                 <span>RTT {value(metrics.rtt)} ms</span>
               </div>
               {metrics.av1Fallback && <p>{metrics.av1Fallback === "offer" ?
-                "이 기기의 WebRTC에서 AV1을 제안하지 않았습니다." : "호스트와 AV1 협상이 성립하지 않았습니다."}</p>}
+                "이 기기의 WebRTC에서 AV1을 제안하지 않았습니다." : "AV1 협상이 성립하지 않았습니다."}</p>}
               <p>
                 수신 {value(metrics.receivedFPS)} FPS · 디코딩 {value(metrics.fps)} FPS · 표시 {value(metrics.presentedFPS)} FPS
               </p>
-              <p>호스트 송출 {value(metrics.hostMbps, 1)} Mbps · 이 기기 수신 {value(metrics.networkMbps, 1)} Mbps</p>
+              <p>송출 {value(metrics.hostMbps, 1)} Mbps · 수신 {value(metrics.networkMbps, 1)} Mbps</p>
               <p>수신 영상 {value(metrics.mbps, 1)} Mbps · 전송 요청 {value(metrics.target)} Mbps</p>
               <p>
                 최근 패킷 손실률 {value(metrics.recentLoss, 2)}% · 최근 버퍼 대기 {value(metrics.recentBuffer, 1)} ms · 최근 프레임당 디코딩 {value(metrics.recentDecode, 1)} ms
@@ -2163,6 +2219,6 @@ if (import.meta.env.DEV && location.pathname === "/keyboard-preview") {
   }
   const manager = !onlineApp && sessionStorage.getItem("desklink.manager");
   root.render(manager
-    ? <Manager token={manager} initialPage={sessionStorage.getItem("desklink.manager.page") === "settings" ? "settings" : "home"}/>
+    ? <Manager token={manager} initialPage={sessionStorage.getItem("desklink.manager.page") === "settings" ? "accounts" : "home"}/>
     : <App/>);
 }

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -75,6 +77,68 @@ func TestAV1IVFPacketization(t *testing.T) {
 	if first.Payload[0]&8 == 0 || !first.Marker || second.Marker || !last.Marker || second.Timestamp-first.Timestamp != 1500 || last.Timestamp != second.Timestamp {
 		t.Fatal("incorrect AV1 sequence flag, frame marker, or timestamp")
 	}
+}
+
+func TestSingleAV1FrameMatchesPayloader(t *testing.T) {
+	for _, size := range []int{1, 127, 128, 1185, 1186, 1187, 2373, 2374, 16384, 318325} {
+		for _, prefix := range [][]byte{{0x32}, {0x12, 0, 0x32}} {
+			data := binary.AppendUvarint(bytes.Clone(prefix), uint64(size))
+			for i := range size {
+				data = append(data, byte(i))
+			}
+			want := (&codecs.AV1Payloader{}).Payload(av1PayloadMTU, data)
+			if len(singleAV1Frame(data)) != size {
+				t.Fatalf("missed frame of %d bytes", size)
+			}
+			sink := new(packetCapture)
+			pub := &capturePublisher{active: true, out: sink, clock: &videoClock{sequence: 65534}}
+			seq := uint16(65534)
+			if err := packetizeAV1(data, 1234, &seq, pub, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(sink.packets) != len(want) || seq != uint16(65534+len(want)) {
+				t.Fatalf("size %d: %d packets, sequence %d", size, len(sink.packets), seq)
+			}
+			var wire int64
+			for i, payload := range want {
+				p := sink.packets[i]
+				wire += int64(len(payload) + videoPacketOverhead)
+				if !bytes.Equal(p.Payload, payload) || p.Marker != (i == len(want)-1) ||
+					p.Timestamp != 1234 || p.SequenceNumber != uint16(65535+i) {
+					t.Fatalf("size %d: packet %d differs from Pion", size, i)
+				}
+			}
+			if pub.frameWireBytes != wire {
+				t.Fatalf("wire size %d, want %d", pub.frameWireBytes, wire)
+			}
+		}
+	}
+	for _, other := range [][]byte{{0x32, 1, 1, 0x32, 1, 2}, {0x32, 0x80, 0x80}, {0x36, 0, 1, 1}, {0x0a, 1, 1}} {
+		if singleAV1Frame(other) != nil {
+			t.Fatalf("expected full payloader for %x", other)
+		}
+	}
+}
+
+func BenchmarkAV1Frame(b *testing.B) {
+	const size = 256 << 10
+	data := append(binary.AppendUvarint([]byte{0x32}, size), make([]byte, size)...)
+	sink := testPacketWriter(func(*rtp.Packet) error { return nil })
+	b.Run("PionPayload", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			(&codecs.AV1Payloader{}).Payload(av1PayloadMTU, data)
+		}
+	})
+	b.Run("SingleFrameRTP", func(b *testing.B) {
+		b.ReportAllocs()
+		var seq uint16
+		for b.Loop() {
+			if err := packetizeAV1(data, 1234, &seq, sink, false); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 func TestAV1OfferFallback(t *testing.T) {

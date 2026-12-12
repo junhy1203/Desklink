@@ -1,48 +1,159 @@
 .hostConsole {
-  display:grid;grid-template-columns:204px minmax(0,1fr);min-height:100dvh;background:var(--background);color:var(--ink);
-  font-size:16px;line-height:1.45;word-break:keep-all;overflow-wrap:anywhere;
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  min-height: 100dvh;
+  overflow-x: clip;
+  background: var(--background);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.45;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
-.hostRail {position:sticky;top:0;align-self:start;height:100dvh;display:flex;flex-direction:column;padding:24px 12px 14px;background:var(--sidebar);border-right:1px solid var(--line)}
-.hostWordmark,.railPlatform,.hostRoutes button,.consoleTitle,.serviceHeading,.textAction,.consoleLine,.serviceLine dd {display:flex;align-items:center}
-.hostWordmark {gap:8px;padding:0 8px;color:var(--ink);font-size:21px;letter-spacing:-.04em}.hostWordmark svg {color:var(--accent)}
-.hostRoutes {position:relative;isolation:isolate;display:grid;gap:4px;margin-top:30px}
-.hostRoutes button {position:relative;z-index:1;gap:11px;height:44px;border:0;background:transparent;text-align:start;font-size:15px;color:var(--muted);font-weight:550}
-.hostRoutes button:not(:disabled):hover {background:color-mix(in srgb,var(--ink) 6%,transparent)}
-.hostRoutes button[aria-current] {color:var(--ink);font-weight:690}.hostRoutes button[aria-current] svg {color:var(--accent)}
-.hostRouteIndicator {position:absolute;isolation:isolate;inset:0 0 auto;height:44px;z-index:0;border:1px solid var(--line);border-radius:11px;background:var(--desk-glass-highlight);transform:translateY(calc(var(--route)*48px));transition:transform 250ms cubic-bezier(.2,.9,.23,1.07);pointer-events:none}
-.hostRouteIndicator::after {content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid color-mix(in srgb,var(--ink) 22%,transparent)}
-.railPlatform {gap:8px;margin-top:auto;padding:12px 8px 0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
-.hostContent {width:100%;max-width:1280px;min-width:0;padding:clamp(18px,3vw,38px);margin:0 auto}
-.consoleTitle {justify-content:space-between;gap:12px;margin-bottom:20px}.consoleTitle h1 {font-size:clamp(24px,2.6vw,34px);letter-spacing:-.045em;line-height:1.16}.consoleTitle p {color:var(--muted);font-size:14px;margin-top:5px}
-.hostConsole h2 {font-size:18px;letter-spacing:-.025em;font-weight:650}
-.hostService {border:1px solid var(--line);border-radius:15px;overflow:hidden;background:var(--card)}
-.serviceHeading {gap:13px;padding:15px 18px;background:var(--surface);border-bottom:1px solid var(--line)}
-.serviceGlyph {display:grid;place-items:center;width:44px;height:44px;background:var(--card);color:var(--accent);border:1px solid var(--line);border-radius:11px}
-.serviceHeading p {color:var(--muted);font-size:14px}.serviceHeading .toggleRow {margin-inline-start:auto}.serviceHeading .toggleRow label {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-.serviceLine {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0;padding:12px 18px;gap:10px}
-.serviceLine>div+div {border-left:1px solid var(--line);padding-left:18px}.serviceLine dt {font-size:13px;color:var(--muted);margin-bottom:3px}
-.serviceLine dd {gap:7px;font-size:16px;font-weight:610;margin:0}
-.hostService .hostSession {padding:12px 20px;border-top:1px solid var(--line);background:var(--surface)}
-.consoleColumns,.consoleSettings {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(258px,100%),1fr));gap:14px 22px;align-items:start}
-.consoleColumns {margin-top:18px}.consoleSection,.consoleSettings>.deskCard,.hostContent>.hostSingle {min-width:0;border-top:1px solid var(--line);padding:14px 0 4px}
-.consoleSection h2,.consoleSettings .deskCardHeading {margin:0 0 8px}
-.consoleSection .deskCardHeading,.hostContent .deskCardHeading {display:flex;align-items:center;gap:8px}.consoleSection .deskCardHeading svg,.hostContent .deskCardHeading svg {color:var(--accent)}
-.hostConsole .hostAccount {border:0;padding:7px 0}.hostConsole .hostAccountIdentity {align-items:center;gap:8px}.hostConsole .hostAccountIdentity strong {font-size:15px}.hostConsole .hostAccountIdentity small {display:block;color:var(--muted);font-size:13px}
-.hostConsole .hostButtonRow {gap:7px;flex-wrap:wrap}.hostConsole .deskCard p {font-size:15px;color:var(--muted);margin-block:8px}
-.hostConsole .toggleRow {gap:8px;min-height:48px}.hostConsole .toggleRow label {font-size:15px;font-weight:560}.hostConsole .toggleRow small {font-size:14px;line-height:1.4}
-.hostConsole .deskAvatar {color:var(--ink);background:var(--select)}
-.consoleLine {justify-content:space-between;gap:9px;border-top:1px solid var(--line);padding-block:11px;font-size:15px}
-.consoleLine strong {font-size:14px;text-align:end;font-weight:560}.textAction {width:fit-content;gap:5px;min-height:40px;padding:5px 0;background:transparent;border:0;color:var(--accent);font-size:14px}
-.qualityPolicy {border:0;margin:0;padding:0;min-width:0}.qualityPolicy .rangeRow {margin-top:8px}
-.hostConsole .dockChoice legend {font-size:14px;color:var(--muted)}.hostConsole .dockSegments label span {font-size:14px}
-.hostConsole .hostLogs {background:var(--surface);color:var(--ink)}.consoleAlert {padding:10px;border-left:3px solid var(--danger);margin-bottom:12px;color:var(--ink)}
-@media(min-width:1180px) {.hostContent {padding:34px 40px}.hostConsole {grid-template-columns:216px minmax(0,1fr)}.consoleColumns{grid-template-columns:1fr 1fr}.consoleSettings{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:830px) {.hostConsole {grid-template-columns:152px minmax(0,1fr)}.hostRail {padding:18px 8px 10px}.hostWordmark {font-size:19px}.hostRoutes button{padding-inline:8px;gap:7px}.hostContent{padding:18px}.consoleColumns{gap:10px}}
-@media(max-width:620px) {
- .hostConsole {grid-template-columns:58px minmax(0,1fr)}.hostRail{padding:15px 5px}.hostWordmark{justify-content:center;padding:0}
- .hostWordmark strong,.railPlatform,.hostRoutes button span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- .hostRoutes{margin-top:18px}.hostRoutes button {justify-content:center;padding:0}.hostContent{padding:14px 13px}
- .consoleTitle{margin-bottom:14px}.serviceHeading{padding:12px;gap:8px}.serviceLine {padding:10px 12px}.serviceLine>div+div {padding-left:8px}
- .serviceGlyph{height:36px;width:36px}.consoleColumns,.consoleSettings{grid-template-columns:1fr}
+.hostRail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100dvh;
+  display: grid;
+  place-items: center;
+  z-index: 2;
 }
-@media(forced-colors:active){.hostRouteIndicator{border:2px solid Highlight}.hostRoutes button[aria-current]{color:Highlight}}
+.serviceHeading, .serviceHeading p, .textAction, .consoleLine { display: flex; align-items: center; gap: 9px; }
+.hostRail .hostRoutes {
+  --item: 48px;
+  --gap: 4px;
+  display: grid;
+  gap: var(--gap);
+  padding: 5px;
+  touch-action: none;
+  user-select: none;
+}
+.hostRoutes button {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--item);
+  height: var(--item);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.hostRoutes button:not([aria-current]):hover { background: color-mix(in srgb,var(--ink) 6%,transparent); }
+.hostRoutes button[aria-current] { color: var(--ink); }
+.hostRouteIndicator {
+  position: absolute;
+  isolation: isolate;
+  inset: 5px auto auto 5px;
+  width: var(--item);
+  height: var(--item);
+  border-radius: 50%;
+  background: var(--desk-glass-highlight);
+  transform: translateY(calc(var(--slide, var(--route)) * (var(--item) + var(--gap))));
+  transition: transform 260ms cubic-bezier(.2,.9,.23,1.08);
+  pointer-events: none;
+}
+.hostRoutes[data-sliding] .hostRouteIndicator { transition: none; }
+.hostRouteIndicator::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb,var(--select) 58%,transparent);
+  border: 1px solid color-mix(in srgb,var(--ink) 10%,transparent);
+}
+.hostContent { width: 100%; max-width: 800px; min-width: 0; padding: clamp(20px,3.5vw,42px); margin-inline: auto; }
+.hostConsole .consoleTitle { gap: 12px; }
+.consoleTitle p, .serviceHeading p { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.hostConsole h2 { font-size: 17px; letter-spacing: -.025em; font-weight: 670; }
+.hostConsole .deskButton, .hostConsole .deskIcon { border-radius: 999px; }
+.hostService, .hostContent > .hostSession {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  padding: 0 18px;
+}
+.serviceHeading { gap: 12px; padding-block: 16px; }
+.serviceHeading p { gap: 7px; }
+.serviceGlyph {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.serviceHeading .toggleRow { margin-inline-start: auto; }
+.serviceHeading .toggleRow label, .hostConsole .srOnly {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.hostService .hostSession { border-top: 1px solid var(--line); padding-block: 14px; }
+.hostContent > .hostSession { margin-bottom: 18px; padding-block: 16px; }
+.hostSessionRow { justify-content: space-between; }
+.hostContent .deskCardHeading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hostContent .deskCardHeading svg { color: var(--accent); }
+.hostContent > .consoleSection { margin-top: 22px; }
+.hostContent > .consoleSection .deskCardHeading { border-bottom: 1px solid var(--line); min-height: 44px; }
+.hostConsole .hostAccount { padding: 13px 0; }
+.hostConsole .hostAccountIdentity { gap: 11px; }
+.hostConsole .hostAccountIdentity strong { font-size: 15px; }
+.hostConsole .hostAccountIdentity small { color: var(--muted); font-size: 13px; }
+.hostConsole .hostAccount .toggleRow { margin-block: 12px; }
+.hostConsole .deskAvatar { flex: none; width: 36px; height: 36px; color: var(--ink); background: var(--select); }
+.hostConsole .hostButtonRow { gap: 9px; flex-wrap: wrap; }
+.hostConsole .deskCard p { font-size: 14px; color: var(--muted); margin-block: 8px; }
+.hostConsole .toggleRow { gap: 14px; min-height: 48px; }
+.hostConsole .toggleRow label { font-size: 15px; font-weight: 540; }
+.hostConsole .toggleRow small { font-size: 14px; line-height: 1.45; margin-top: 3px; }
+.consoleLine { justify-content: space-between; min-height: 46px; padding-block: 3px; }
+.consoleLine + .consoleLine, .toggleRow + .consoleLine, .serviceHeading + .consoleLine,
+.consoleSection .toggleRow + .toggleRow { border-top: 1px solid var(--line); }
+.consoleLine strong { color: var(--muted); text-align: end; font-weight: 500; }
+.hostConsole .textAction {
+  gap: 4px;
+  min-height: 40px;
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  font-size: 14px;
+}
+.hostConsole .textAction:hover { text-decoration: underline; }
+.hostPermissions .toggleRow { padding-block: 14px; }
+.hostAppearance { margin-top: 14px; }
+.hostAppearance .viewerTheme { display: flow-root; }
+.hostAppearance .viewerTheme legend { float: left; margin: 0; padding-block: 12px; font-size: 17px; font-weight: 670; }
+.hostAppearance .viewerThemeTrack { width: fit-content; max-width: 100%; margin-left: auto; }
+@media(max-width: 480px) {
+  .hostAppearance .viewerTheme legend { float: none; }
+  .hostAppearance .viewerThemeTrack { margin-left: 0; }
+}
+.hostVersion { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.hostVersion > div { flex: 1 1 155px; }
+.hostConsole .hostVersion p { margin: 2px 0 0; }
+.hostConsole .hostUtilities { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 18px; }
+.hostConsole .hostLogs { margin-top: 16px; background: var(--surface); color: var(--ink); }
+.consoleAlert { padding: 10px; border-left: 3px solid var(--danger); margin-bottom: 12px; color: var(--ink); }
+@media(max-width: 830px) {
+  .hostConsole { grid-template-columns: 74px minmax(0,1fr); }
+  .hostContent { padding: 20px; }
+}
+@media(max-width: 620px) {
+  .hostRail .hostRoutes { --item: 44px; }
+  .hostContent { padding: 16px 14px; }
+  .hostService { padding-inline: 13px; }
+  .serviceHeading { padding-block: 12px; gap: 9px; }
+  .serviceGlyph { height: 36px; width: 36px; }
+}
+@media(prefers-reduced-motion: reduce) { .hostRouteIndicator { transition: none; } }
+@media(forced-colors: active) {
+  .hostRouteIndicator { border: 2px solid Highlight; }
+  .hostRoutes button[aria-current] { color: Highlight; }
+}

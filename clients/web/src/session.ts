@@ -28,6 +28,14 @@ export type Metrics = {
 };
 export const touchKeepsMousePosition = 0x80;
 const controlMotionBufferBytes = 128; // Eight input reports ahead of a key or button.
+const wheelBufferBytes = 512;
+
+export function presentedFrameCount(video: HTMLVideoElement) {
+  const quality = video.getVideoPlaybackQuality?.();
+  if (!quality) return undefined;
+  const frames = quality.totalVideoFrames - quality.droppedVideoFrames;
+  return Number.isSafeInteger(frames) && frames >= 0 ? frames : undefined;
+}
 
 export class Session {
   private pc = new RTCPeerConnection(
@@ -49,6 +57,7 @@ export class Session {
   private hostRate?: { mbps: number; receivedAt: number };
   private networkSample?: { id: string; time: number; bytes: number };
   private stalledSince?: number;
+  private recoveryAfter = 0;
   private lastRefresh = -Infinity;
   private refreshAttempts = 0;
   private resumedSamples = 0;
@@ -61,10 +70,63 @@ export class Session {
   private displayGapMs?: number;
   private displayGaps = 0;
   private presentedTimestamp?: number;
+  private desktopFrame?: { timestamp: number; secure: boolean; shown: boolean; ready: boolean };
+  private lastDesktopFrame = "";
+  private relativePointer = false;
+  securePrompt = false;
+  setRelativePointer(relative: boolean) {
+    if (this.relativePointer === relative) return;
+    this.relativePointer = relative;
+    if (!this.viewOnly && this.control.readyState === "open")
+      this.control.send(relative ? "pointer-relative" : "pointer-absolute");
+  }
+  private handleDesktopStatus(data: string) {
+    const frame = /^input-desktop-frame:(uac|normal):(\d{1,10})$/.exec(data);
+    if (frame) {
+      const timestamp = Number(frame[2]);
+      if (timestamp > 0xffffffff || this.lastDesktopFrame === data) return;
+      this.lastDesktopFrame = data;
+      this.desktopFrame = { timestamp, secure: frame[1] === "uac", ready: false,
+        shown: this.presentedTimestamp !== undefined && ((this.presentedTimestamp - timestamp) | 0) >= 0 };
+      if (!this.desktopBlocked) this.blockDesktop(false);
+    } else if (data === "input-desktop-ready") {
+      if (!this.desktopBlocked && !this.desktopFrame) return;
+      if (this.desktopFrame) {
+        this.desktopFrame.ready = true;
+        if (!this.desktopFrame.shown) {
+          this.resumeVideo();
+          return;
+        }
+      }
+      this.securePrompt = !!this.desktopFrame?.secure;
+      this.desktopFrame = undefined;
+      if (this.desktopBlocked) {
+        this.desktopBlocked = false;
+        this.resetPlaybackEvidence();
+        this.desktopStatus(false, false);
+      }
+    } else if (data === "input-desktop-pending" || data === "input-desktop-blocked") {
+      this.lastDesktopFrame = "";
+      this.desktopFrame = undefined;
+      this.blockDesktop(data === "input-desktop-blocked");
+    }
+  }
+  private blockDesktop(localRequired: boolean) {
+    this.desktopBlocked = true;
+    this.securePrompt = false;
+    this.resetPlaybackEvidence();
+    this.send(5); // Clear unsent deltas and contacts at the desktop boundary.
+    this.desktopStatus(true, localRequired);
+  }
   private displayTransition?: { ready: boolean; rtpTimestamp?: number };
   videoPresented(displayDelay?: number, rtpTimestamp?: number, presentation?: typeof this.lastPresentation) {
     this.lastVideoFrame = performance.now();
     this.presentedTimestamp = rtpTimestamp;
+    const desktop = this.desktopFrame;
+    if (desktop && (rtpTimestamp === undefined || ((rtpTimestamp - desktop.timestamp) | 0) >= 0)) {
+      desktop.shown = true;
+      if (desktop.ready) this.handleDesktopStatus("input-desktop-ready");
+    }
     const output = this.displayTransition;
     if (output?.ready && (output.rtpTimestamp === undefined || rtpTimestamp === undefined ||
         ((rtpTimestamp - output.rtpTimestamp) | 0) >= 0)) this.displayTransition = undefined;
@@ -112,7 +174,7 @@ export class Session {
   private checkPlayback(decoded: number, presentedFPS?: number) {
     const now = performance.now();
     const stream = this.video.srcObject as MediaStream | null;
-    if (document.hidden || this.desktopBlocked || this.pc.connectionState !== "connected" ||
+    if (document.hidden || (this.desktopBlocked && !this.desktopFrame?.ready) || this.pc.connectionState !== "connected" ||
         !stream || (!this.video.requestVideoFrameCallback && (presentedFPS ?? 0) > 0)) {
       this.lastVideoFrame = now;
       return;
@@ -121,7 +183,7 @@ export class Session {
         now - this.lastPlaybackRepair < 8000) return;
     const track = stream.getVideoTracks()[0];
     if (!track || track.readyState !== "live") return;
-    if (decoded <= 0 || (!this.video.requestVideoFrameCallback && presentedFPS !== 0)) return;
+    if (!Number.isFinite(decoded) || decoded <= 0 || (!this.video.requestVideoFrameCallback && presentedFPS !== 0)) return;
     // Recreate the renderer's stream without stopping the connected receiver.
     this.lastPlaybackRepair = now;
     this.video.srcObject = new MediaStream([track]);
@@ -135,10 +197,23 @@ export class Session {
         this.close("영상 재생에 실패했습니다.");
     });
   }
+  private resetPlaybackEvidence = () => {
+    // A suspended WebView can resume without a pause event or any intermediate
+    // stats samples. Never attribute that whole interval to a frozen decoder.
+    this.lastVideoFrame = performance.now();
+    this.recoveryAfter = this.lastVideoFrame + 1000;
+    this.lastPresentation = undefined;
+    this.prev = undefined;
+    this.stalledSince = undefined;
+    this.resumedSamples = 0;
+    this.displayGapMs = undefined;
+    this.displayGaps = 0;
+    this.presentationDelays = [];
+    this.resumeVideo();
+  };
   private resumeVideo = () => {
-    if (document.hidden) this.lastPresentation = undefined;
     const now = performance.now();
-    if (this.closed || document.hidden || this.desktopBlocked || !this.video.paused ||
+    if (this.closed || document.hidden || (this.desktopBlocked && !this.desktopFrame?.ready) || !this.video.paused ||
         now - this.lastVideoResume < 1000) return;
     const stream = this.video.srcObject as MediaStream | null;
     if (!stream?.getVideoTracks().some(track => track.readyState === "live")) return;
@@ -147,7 +222,8 @@ export class Session {
   };
   recoverVideo() {
     const retryAfter = 4000 * 2 ** this.refreshAttempts;
-    if (this.pc.connectionState !== "connected" ||
+    if (this.closed || document.hidden || this.desktopBlocked || this.pc.connectionState !== "connected" ||
+        performance.now() < this.recoveryAfter ||
         performance.now() - this.lastRefresh < retryAfter ||
         !this.configure(this.options, this.refreshAttempts ? "restart" : "keyframe")) return false;
     this.refreshAttempts = Math.min(3, this.refreshAttempts + 1);
@@ -178,15 +254,20 @@ export class Session {
   }
   private ws?: WebSocket;
   private control = this.pc.createDataChannel("control", { ordered: true });
-  private motion = this.pc.createDataChannel("motion", {
-    ordered: false,
-    maxRetransmits: 0,
-  });
+  private motion = this.createMotionChannel();
+  private motionRetry?: number;
+  private motionFailures = 0;
   private pendingPointer?: { x: number; y: number };
   private pendingTouchMoves = new Map<number, { x: number; y: number; flags: number }>();
   private desktopBlocked = false;
   private pendingInputRelease = false;
   private relativeInput = { op: 6 as 4 | 6, x: 0, y: 0 };
+  private relativeButtons = 0;
+  private get motionLimit() {
+    // Reserve two short reports for motion between button edges in the same
+    // browser task. The low-water event still drains at the usual threshold.
+    return this.control.bufferedAmountLowThreshold + (this.relativeButtons ? 32 : 0);
+  }
   private wheelPoint?: number;
   private motionExpires = Infinity;
   private soundChannel = this.pc.createDataChannel("sound");
@@ -373,6 +454,38 @@ export class Session {
     bufferMinimum?: number;
     ssrc: number;
   };
+  private createMotionChannel() {
+    const dc = this.pc.createDataChannel("motion", { ordered: false, maxRetransmits: 0 });
+    dc.bufferedAmountLowThreshold = 64;
+    const flush = () => {
+      if (this.closed || dc !== this.motion) return;
+      const latest = this.pendingPointer;
+      this.pendingPointer = undefined;
+      if (latest) this.send(1, latest.x, latest.y);
+    };
+    dc.onbufferedamountlow = flush;
+    dc.onopen = () => {
+      if (this.motion === dc) this.motionFailures = 0;
+      flush();
+    };
+    dc.onclose = () => {
+      if (this.closed || dc !== this.motion || this.viewOnly) return;
+      this.pendingPointer = undefined;
+      this.retryMotion();
+    };
+    return dc;
+  }
+  private retryMotion() {
+    if (this.motionRetry !== undefined || this.motionFailures >= 4) return;
+    this.motionRetry = window.setTimeout(() => {
+      this.motionRetry = undefined;
+      if (this.closed || this.viewOnly || this.control.readyState !== "open" ||
+          this.pc.connectionState !== "connected" || this.motion.readyState !== "closed") return;
+      this.motionFailures++;
+      try { this.motion = this.createMotionChannel(); }
+      catch { this.retryMotion(); }
+    }, this.motionFailures === 0 ? 0 : 250 * 2 ** (this.motionFailures - 1));
+  }
   constructor(
     private video: HTMLVideoElement,
     private status: (s: string) => void,
@@ -395,12 +508,6 @@ export class Session {
         void this.audioContext.resume().catch(() => {});
       } catch { /* Use the media element if Web Audio is unavailable. */ }
     }
-    this.motion.bufferedAmountLowThreshold = 64;
-    this.motion.onbufferedamountlow = () => {
-      const latest = this.pendingPointer;
-      this.pendingPointer = undefined;
-      if (latest) this.send(1, latest.x, latest.y);
-    };
     this.control.bufferedAmountLowThreshold = controlMotionBufferBytes;
     this.control.onbufferedamountlow = () => {
       if (this.pendingInputRelease) {
@@ -493,7 +600,7 @@ export class Session {
       }
     }
     this.video.addEventListener("pause", this.resumeVideo);
-    document.addEventListener("visibilitychange", this.resumeVideo);
+    document.addEventListener("visibilitychange", this.resetPlaybackEvidence);
     pc.ontrack = (e) => {
       if (this.closed) return;
       if (e.track.kind === "audio") {
@@ -513,6 +620,8 @@ export class Session {
       this.playVideo();
     };
     this.control.onopen = () => {
+      if (this.relativePointer && !this.viewOnly) this.control.send("pointer-relative");
+      if (this.motion.readyState === "closed") this.retryMotion();
       connected = true;
       clearTimeout(this.connectionTimer);
       clearTimeout(this.disconnectTimer);
@@ -543,11 +652,7 @@ export class Session {
       else if (data === "ice-route:host relay") this.hostRelayRoute = "호스트 중계";
       else if (data === "ice-route:host and external relay") this.hostRelayRoute = "호스트 · 외부 중계";
       else if (data === "ice-route:direct" || data === "ice-route:external relay") this.hostRelayRoute = undefined;
-      else if (data === "input-desktop-pending" || data === "input-desktop-blocked" || data === "input-desktop-ready") {
-        this.desktopBlocked = data !== "input-desktop-ready";
-        if (this.desktopBlocked) this.send(5);
-        this.desktopStatus(this.desktopBlocked, data === "input-desktop-blocked");
-      }
+      else if (typeof data === "string" && data.startsWith("input-desktop-")) this.handleDesktopStatus(data);
       else if(data==="display-ready" || data==="display-invalid" || data==="mouse-error"){
         this.touchStatus(data==="display-ready" ? "" :
           data==="display-invalid" ? "Windows 화면이 바뀌어 입력 대상을 다시 찾는 중입니다." : "Windows가 마우스 입력을 거부했습니다.");
@@ -565,6 +670,7 @@ export class Session {
         this.close(answered && !connected ? connectionFailure() :
           "PC까지 연결 가능한 네트워크 경로를 찾지 못했습니다. 다른 네트워크에서 다시 시도하세요.");
       } else if (pc.connectionState === "disconnected") {
+        this.resetPlaybackEvidence();
         this.status("네트워크 재연결 중");
         this.disconnectTimer ??= window.setTimeout(
           () => {
@@ -577,6 +683,8 @@ export class Session {
         pc.connectionState === "connected" &&
         this.control.readyState === "open"
       ) {
+        if (this.disconnectTimer !== undefined) this.resetPlaybackEvidence();
+        if (this.motion.readyState === "closed") this.retryMotion();
         clearTimeout(this.disconnectTimer);
         this.disconnectTimer = undefined;
         this.status("연결됨");
@@ -770,7 +878,7 @@ export class Session {
   }
   scroll(wheelUnits: number, position?: readonly [number, number]) {
     const point = position && (position[0] | (position[1] << 16));
-    if (this.relativeInput.op === 4 && this.wheelPoint !== point)
+    if (this.relativeInput.op === 4 && (this.wheelPoint !== point || this.relativeInput.y * wheelUnits < 0))
       this.flushRelativeInput(true);
     this.wheelPoint = point;
     this.queueRelativeInput(4, 0, wheelUnits);
@@ -791,7 +899,13 @@ export class Session {
     }
     motion.x = Math.max(-32768, Math.min(32768, motion.x + x));
     motion.y = Math.max(-32768, Math.min(32768, motion.y + y));
-    if (op === 6 && this.control.bufferedAmount > this.control.bufferedAmountLowThreshold) {
+    // Coalesce a congested wheel only up to one Windows report. Send before
+    // changing the anchor, reversing direction or crossing a key/button edge.
+    if (op === 4 && this.control.bufferedAmount > wheelBufferBytes && Math.abs(motion.y) < 1200) {
+      this.motionExpires = Math.min(this.motionExpires, now + 100);
+      return;
+    }
+    if (op === 6 && this.control.bufferedAmount > this.motionLimit) {
       this.motionExpires = Math.min(this.motionExpires, now + 32);
       return;
     }
@@ -813,7 +927,7 @@ export class Session {
     const count = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / limit);
     let previousX = 0, previousY = 0;
     for (let i = 1; i <= count && !this.closed; i++) {
-      if (motion.op === 6 && this.control.bufferedAmount > this.control.bufferedAmountLowThreshold) {
+      if (motion.op === 6 && this.control.bufferedAmount > this.motionLimit) {
         if (!beforeControl) {
           // Retain only fresh, unsent deltas. A button or key is an ordering
           // boundary and must never be followed by an older camera movement.
@@ -838,6 +952,7 @@ export class Session {
     const separateTouch = op === 8 && (flags & touchKeepsMousePosition) !== 0;
     if (separateTouch && !this.independentTouch) flags &= ~touchKeepsMousePosition;
     if (op === 5) {
+      this.relativeButtons = 0;
       this.pendingTouchMoves.clear();
       this.relativeInput = { op: 6, x: 0, y: 0 };
       this.motionExpires = Infinity;
@@ -850,8 +965,12 @@ export class Session {
         (op === 8 && !(flags & touchKeepsMousePosition)) ||
         (op === 4 && flags === 1)) this.pendingPointer = undefined;
     if (this.desktopBlocked) return;
-    if (dc.readyState !== "open") return;
     if (this.pendingInputRelease) return;
+    if (dc.readyState !== "open") {
+      if (op === 1 && dc.readyState === "connecting" && this.motionFailures > 0)
+        this.pendingPointer = { x, y };
+      return;
+    }
     if (op === 8) {
       const slot = (flags & ~touchKeepsMousePosition) >> 2;
       if ((flags & 3) === 1 && dc.bufferedAmount > dc.bufferedAmountLowThreshold) {
@@ -865,7 +984,7 @@ export class Session {
       return;
     }
     // Direct relative reports also leave room for buttons, keys and release.
-    if (op === 6 && dc.bufferedAmount > this.control.bufferedAmountLowThreshold) return;
+    if (op === 6 && dc.bufferedAmount > this.motionLimit) return;
     if (dc.bufferedAmount > 65536) {
       if (op !== 1) {
         this.pendingInputRelease = true;
@@ -881,6 +1000,10 @@ export class Session {
     b.setInt32(8, x, true);
     b.setInt32(12, y, true);
     dc.send(b.buffer);
+    if (op === 7) {
+      const bit = 1 << (flags >> 1);
+      this.relativeButtons = flags & 1 ? this.relativeButtons | bit : this.relativeButtons & ~bit;
+    }
     return true;
   }
   private async measure() {
@@ -923,8 +1046,7 @@ export class Session {
         if (r.codecId) m.codec = report.get(r.codecId)?.mimeType?.split("/")[1];
         if (this.av1Requested && m.codec && m.codec.toLowerCase() !== "av1")
           m.av1Fallback = this.av1Offered ? "answer" : "offer";
-        const playback = this.video.getVideoPlaybackQuality?.();
-        const presented = playback && playback.totalVideoFrames - playback.droppedVideoFrames;
+        const presented = presentedFrameCount(this.video);
         m.width = r.frameWidth;
         m.height = r.frameHeight;
         m.dropped = r.framesDropped;
@@ -939,15 +1061,16 @@ export class Session {
         if (this.prev && r.ssrc === this.prev.ssrc && r.timestamp > this.prev.time && r.bytesReceived >= this.prev.bytes) {
           const dt = r.timestamp - this.prev.time;
           m.mbps = ((r.bytesReceived - this.prev.bytes) * 0.008) / dt;
-          m.fps = ((r.framesDecoded - this.prev.frames) * 1000) / dt;
-          const decoded = r.framesDecoded - this.prev.frames;
-          if (decoded > 0 && typeof r.totalDecodeTime === "number" && this.prev.decodeTime !== undefined)
+          const decoded = Number.isSafeInteger(r.framesDecoded) && Number.isSafeInteger(this.prev.frames) &&
+            r.framesDecoded >= this.prev.frames ? r.framesDecoded - this.prev.frames : undefined;
+          if (decoded !== undefined) m.fps = decoded * 1000 / dt;
+          if (decoded !== undefined && decoded > 0 && typeof r.totalDecodeTime === "number" && this.prev.decodeTime !== undefined)
             m.recentDecode = Math.max(0, 1000 * (r.totalDecodeTime - this.prev.decodeTime) / decoded);
           if (typeof r.framesReceived === "number" && this.prev.receivedFrames !== undefined)
             m.receivedFPS = Math.max(0, r.framesReceived - this.prev.receivedFrames) * 1000 / dt;
-          if (presented !== undefined && this.prev.presentedFrames !== undefined)
-            m.presentedFPS = Math.max(0, presented - this.prev.presentedFrames) * 1000 / dt;
-          this.checkPlayback(decoded, m.presentedFPS);
+          if (presented !== undefined && this.prev.presentedFrames !== undefined && presented >= this.prev.presentedFrames)
+            m.presentedFPS = (presented - this.prev.presentedFrames) * 1000 / dt;
+          if (decoded !== undefined) this.checkPlayback(decoded, m.presentedFPS);
           const dropped = Math.max(0, lost - this.prev.lost);
           const delivered = Math.max(0, r.packetsReceived - this.prev.packets);
           const emitted = r.jitterBufferEmittedCount - this.prev.emitted;
@@ -1014,17 +1137,18 @@ export class Session {
           const now = performance.now();
           // An idle desktop can send no frames for a long time. Treat a trickle
           // of decoded frames as a stall only during substantial video traffic.
-          const stuck = decoded === 0 || (this.options.fps >= 10 && m.fps <= 2 && m.mbps >= 8);
+          const observing = !document.hidden && !this.desktopBlocked && this.pc.connectionState === "connected" &&
+            decoded !== undefined;
+          const stuck = decoded === 0 || (this.options.fps >= 10 && m.fps !== undefined && m.fps <= 2 && m.mbps >= 8);
           if (this.refreshAttempts) {
-            const resumed = !stuck && (m.presentedFPS === undefined || m.presentedFPS > 0);
+            const resumed = observing && !stuck && (m.presentedFPS === undefined || m.presentedFPS > 0);
             this.resumedSamples = resumed ? this.resumedSamples + 1 : 0;
             if (this.resumedSamples >= 3) {
               this.refreshAttempts = 0;
               this.resumedSamples = 0;
             }
           }
-          if (!document.hidden && r.bytesReceived > this.prev.bytes &&
-              stuck && this.pc.connectionState === "connected") {
+          if (observing && r.bytesReceived > this.prev.bytes && stuck) {
             this.stalledSince ??= now;
             if (now - this.stalledSince >= 1000 && this.recoverVideo()) {
               this.stalledSince = undefined;
@@ -1072,6 +1196,7 @@ export class Session {
       void cloud("close", { session: this.remote }).catch(() => {});
     clearInterval(this.timer);
     clearInterval(this.statsTimer);
+    clearTimeout(this.motionRetry);
     clearTimeout(this.connectionTimer);
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.touchAckTimer);
@@ -1086,7 +1211,7 @@ export class Session {
     if (this.audioContext) void this.audioContext.close().catch(() => {});
     this.audioTrack = undefined;
     this.video.removeEventListener("pause", this.resumeVideo);
-    document.removeEventListener("visibilitychange", this.resumeVideo);
+    document.removeEventListener("visibilitychange", this.resetPlaybackEvidence);
     this.video.srcObject = null;
     this.end(reason);
   }
@@ -1094,4 +1219,5 @@ export class Session {
 
 export type ViewerSession = Pick<Session,
   "start" | "close" | "configure" | "tool" | "sound" | "send" | "moveGameMouse" | "scroll" |
-  "recoverVideo" | "videoPresented"> & { readonly sharedCursor?: boolean; readonly keepsTouchAlive?: boolean };
+  "recoverVideo" | "videoPresented"> & { readonly sharedCursor?: boolean; readonly keepsTouchAlive?: boolean;
+    readonly securePrompt?: boolean; setRelativePointer?(relative: boolean): void };

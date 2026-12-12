@@ -10,8 +10,10 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.MotionEvent;
@@ -46,6 +48,8 @@ public final class ViewerActivity extends Activity {
     private String pendingState;
     private boolean dashboard;
     private boolean connected;
+    private boolean resumed;
+    private WifiManager.WifiLock streamingWifi;
     private String theme = "dark";
 
     @Override public void onCreate(Bundle state) {
@@ -193,7 +197,7 @@ public final class ViewerActivity extends Activity {
                 if (action == MotionEvent.ACTION_CANCEL) {
                     pendingX = pendingY = 0;
                     mouseButtons = 0;
-                    sendMouse(0, true);
+                    evaluateJavascript("window.dispatchEvent(new CustomEvent('desklink:mouse',{detail:[0,0,0,0,2]}))", null);
                     return true;
                 }
                 float dx = 0, dy = 0;
@@ -324,6 +328,7 @@ public final class ViewerActivity extends Activity {
                         if (!connected && view.hasPointerCapture()) view.releasePointerCapture();
                         if (connected) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        updateStreamingHints();
                         bars();
                     } else if ("mouse".equals(action)) {
                         if (connected && "lock".equals(uri.getQueryParameter("value")) && view.hasWindowFocus()) {
@@ -357,6 +362,13 @@ public final class ViewerActivity extends Activity {
             }
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (viewer == view && connected) {
+                    connected = false;
+                    updateStreamingHints();
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    if (view.hasPointerCapture()) view.releasePointerCapture();
+                    bars();
+                }
                 clipboardAllowed = null;
                 if (clipboardPrompt != null) clipboardPrompt.dismiss();
                 if (clipboardPort != null) {
@@ -486,6 +498,7 @@ public final class ViewerActivity extends Activity {
     private void closeViewer() {
         leaveFullscreen();
         connected = false;
+        updateStreamingHints();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (viewer == null) return;
         escapePressed = false;
@@ -496,6 +509,7 @@ public final class ViewerActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        updateStreamingHints();
         pushSystemTheme();
         bars();
     }
@@ -515,7 +529,53 @@ public final class ViewerActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private void updateStreamingHints() {
+        boolean active = connected && resumed;
+        WindowManager.LayoutParams attrs = getWindow().getAttributes();
+        float preferred = 0;
+        Display display = stage.getDisplay();
+        if (active && display != null) {
+            Display.Mode current = display.getMode();
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                    && mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+                    preferred = Math.max(preferred, mode.getRefreshRate());
+                }
+            }
+        }
+        if (attrs.preferredRefreshRate != preferred) {
+            attrs.preferredRefreshRate = preferred;
+            getWindow().setAttributes(attrs);
+        }
+        if (Build.VERSION.SDK_INT < 29) return;
+        try {
+            if (active && streamingWifi == null) {
+                WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
+                if (wifi != null) {
+                    WifiManager.WifiLock lock = wifi.createWifiLock(
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Desklink:stream");
+                    lock.acquire();
+                    streamingWifi = lock;
+                }
+            } else if (!active && streamingWifi != null) {
+                if (streamingWifi.isHeld()) streamingWifi.release();
+                streamingWifi = null;
+            }
+        } catch (RuntimeException unavailable) {
+            // Optional Wi-Fi service or lock unavailable. Keep the WebRTC session.
+            streamingWifi = null;
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateStreamingHints();
+    }
+
     @Override protected void onPause() {
+        resumed = false;
+        updateStreamingHints();
         escapePressed = false;
         if (viewer != null) {
             if (viewer.hasPointerCapture()) viewer.releasePointerCapture();

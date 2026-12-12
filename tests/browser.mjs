@@ -61,10 +61,12 @@ try {
   });
   const page = await browser.newPage({ hasTouch: true });
   // The Windows touch fixture also sends mouse presses through touch mode.
-  await page.addInitScript(() => {
+  await page.addInitScript(({resolution, mbps}) => {
     if (!localStorage.getItem("desklink.input"))
       localStorage.setItem("desklink.input", JSON.stringify({mode: "direct"}));
-  });
+    const quality = JSON.parse(localStorage.getItem("desklink.quality") || "{}");
+    localStorage.setItem("desklink.quality", JSON.stringify({ ...quality, resolution, ...(mbps ? {mbps} : {}) }));
+  }, {resolution: process.env.DESK_BENCH ? "auto" : "native", mbps: Number(process.env.DESK_TEST_MBPS)});
   if (process.env.DESK_SIGNAL_RESET) await page.addInitScript(() => {
     window.WebSocket = class extends WebSocket {
       constructor(...args) {
@@ -73,12 +75,12 @@ try {
       }
     };
   });
-  if (process.env.DESK_AV1_BENCH) await page.addInitScript(() => {
+  if (process.env.DESK_AV1_BENCH) await page.addInitScript(({resolution, mbps}) => {
     localStorage.setItem("desklink.quality", JSON.stringify({
-      version: 1, resolution: "native", fps: 90, mbps: 200, adaptive: false,
+      version: 1, resolution, fps: 90, mbps: mbps || 200, adaptive: false,
       preset: 1, preferAV1: true, playoutDelayMs: 150
     }));
-  });
+  }, {resolution: process.env.DESK_BENCH ? "auto" : "native", mbps: Number(process.env.DESK_TEST_MBPS)});
   if (process.env.DESK_KEYFRAME_BENCH) await page.addInitScript(() => {
     const create = RTCPeerConnection.prototype.createDataChannel;
     RTCPeerConnection.prototype.createDataChannel = function (label, options) {
@@ -93,19 +95,7 @@ try {
   });
   page.setDefaultTimeout(20000);
   await page.goto("http://" + addr);
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  if (process.env.DESK_STALL || process.env.DESK_MOTION_BENCH) {
-  }
-  if (process.env.DESK_TEST_MBPS) {
-    const bitrate = page.getByRole("slider", { name: /비트레이트 상한|목표 비트레이트/ }).filter({ visible: true });
-    await adjustSlider(bitrate, Math.max(10, Math.round(Number(process.env.DESK_TEST_MBPS) / 10) * 10), 10);
-  }
-  await page
-    .getByLabel("전송 해상도")
-    .filter({ visible: true })
-    .selectOption(process.env.DESK_BENCH ? "auto" : "native");
   const connect = async (value) => {
-    await page.getByRole("button", { name: "내 컴퓨터", exact: true }).click();
     await page.getByLabel("호스트 초대 코드").fill(value);
     const requestStarted = performance.now();
     await page.getByRole("button", { name: "연결 요청" }).click();

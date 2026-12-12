@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -171,7 +172,6 @@ func qualityChannel(ctx context.Context, dc *webrtc.DataChannel, last Quality, u
 			return
 		}
 		setPlayoutLimit(playoutMax, message.PlayoutDelayMs)
-		q = limitQuality(ctx, q)
 		if q == last && !message.Restart {
 			if message.Refresh == nil || *message.Refresh {
 				select {
@@ -233,6 +233,7 @@ const videoPlayoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playo
 type videoPacer struct {
 	bytesPerSecond int64
 	frameRate      int64
+	remainingWire  int64
 	largePicture   bool
 	pictureStart   bool
 	avoidBursts    bool
@@ -299,6 +300,7 @@ func (f *videoPacingFeedback) receiverReport(now time.Time, fractionLost uint8) 
 
 func (p *videoPacer) beginFrame(period time.Duration, healthy, recovering bool, wireBytes int64) {
 	p.frameRate = 0
+	p.remainingWire = wireBytes
 	p.recovering = recovering
 	p.frameCredit = 0
 	p.largePicture = p.avoidBursts && wireBytes >= 192*videoPacketWireBytes
@@ -341,9 +343,22 @@ func (p *videoPacer) beginFrame(period time.Duration, healthy, recovering bool, 
 	}
 }
 
+// Only coalesce packets that are actually left in this picture. A short
+// final batch must not wait for bytes from the next picture. Keep the
+// packet's own deadline and both rate limits intact.
+func (p *videoPacer) batchWait(extra time.Duration, rate int64) time.Duration {
+	if p.remainingWire <= 0 { // No advance size information (e.g. streaming H.264).
+		return extra
+	}
+	return min(extra, time.Duration((p.remainingWire*int64(time.Second)+rate-1)/rate))
+}
+
 func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duration {
-	spreadLarge := p.largePicture && p.frameRate > 0
-	if p.next.Before(now) && (!spreadLarge || p.pictureStart) {
+	if p.remainingWire > 0 {
+		p.remainingWire -= int64(payload + videoPacketOverhead)
+	}
+	largerBatch := p.frameRate > 0 && (p.largePicture || p.relayed || now.Before(p.lateWakeUntil))
+	if p.next.Before(now) && (!largerBatch || p.pictureStart) {
 		p.next = now
 	}
 	p.pictureStart = false
@@ -355,7 +370,6 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 	p.next = p.next.Add(spacing)
 	burst := 2 * time.Millisecond
 	batchPackets := 7
-	largerBatch := p.frameRate > 0 && (p.largePicture || p.relayed || now.Before(p.lateWakeUntil))
 	if largerBatch {
 		// Sub-ms sleeps can resume well after their deadlines under load.
 		// At higher rates let one wakeup cover a larger batch at the same
@@ -392,12 +406,12 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 		// Wait for the rest of the batch to become eligible. Never add
 		// batch time to the last packet, which completes the picture.
 		if largerBatch {
-			delay += min(spreadBatchInterval, max(0, burst-spacing))
+			delay += p.batchWait(min(spreadBatchInterval, max(0, burst-spacing)), rate)
 		} else if spacing <= 500*time.Microsecond {
-			delay += min(time.Millisecond, time.Duration(batchPackets)*spacing)
+			delay += p.batchWait(min(time.Millisecond, time.Duration(batchPackets)*spacing), rate)
 		}
 	}
-	if spreadLarge {
+	if largerBatch {
 		// Keep the frame's original schedule across delayed wakeups. Resetting
 		// it after every wait accumulates scheduler overhead on every batch.
 		// Bound catch-up separately at the existing wire rate and byte burst.
@@ -412,7 +426,7 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 		}
 		peakDelay := p.peakNext.Sub(now) - peakBurst
 		if peakDelay > 0 && !marker {
-			peakDelay += 7 * peakSpacing
+			peakDelay += p.batchWait(min(spreadBatchInterval, 7*peakSpacing), p.bytesPerSecond)
 		}
 		delay = max(delay, peakDelay)
 	}
@@ -450,7 +464,7 @@ func (p *videoPacer) waitUntil(ctx context.Context, deadline time.Time, delay ti
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if p.avoidBursts && delay <= 2*time.Millisecond {
+	if (p.avoidBursts || p.recovering) && delay <= 2*time.Millisecond {
 		if !p.triedWaitable {
 			p.triedWaitable = true
 			p.waitableTimer = newVideoWaitableTimer(ctx)
@@ -689,6 +703,8 @@ func (p *capturePublisher) WriteRTP(pkt *rtp.Packet) error {
 
 type videoCapture struct {
 	stop           context.CancelFunc
+	abortTransport func(time.Duration)
+	sessionStart   time.Time
 	done           <-chan error
 	ready          <-chan time.Time
 	staged         <-chan struct{}
@@ -746,9 +762,33 @@ func (p *videoCapture) requestKeyframe() bool {
 	return true
 }
 
+const transportWriteTimeout = 5 * time.Second
+
 func (p *videoCapture) close() {
 	p.stop()
-	<-p.done
+	if p.abortTransport == nil {
+		<-p.done
+		return
+	}
+	// The session watchdog also performs encoder handoffs. While it waits
+	// here, only stopping ICE can release a blocked track write. Retain the
+	// same deadline and never let two encoders advance the shared RTP clock.
+	timer := time.NewTimer(transportWriteTimeout - p.trackWriteAge(time.Now(), p.sessionStart))
+	defer timer.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case now := <-timer.C:
+			age := p.trackWriteAge(now, p.sessionStart)
+			if age >= transportWriteTimeout {
+				p.abortTransport(age)
+				<-p.done
+				return
+			}
+			timer.Reset(transportWriteTimeout - age)
+		}
+	}
 }
 
 func (p *videoCapture) finishFrame() {
@@ -806,6 +846,10 @@ func sendVideo(ctx context.Context, cancel context.CancelFunc, track *webrtc.Tra
 	clock := new(videoClock)
 	start := time.Now()
 	backend := newCaptureBackend(codec)
+	abortTransport := func(age time.Duration) {
+		cancel()
+		trace.write("transport-write-stalled", struct{ WriteMs int64 }{age.Milliseconds()})
+	}
 	bytesPerMegabit := int64(200000)
 	if online {
 		// Pace internet streams at 125% of the video target before packet overhead.
@@ -824,6 +868,7 @@ func sendVideo(ctx context.Context, cancel context.CancelFunc, track *webrtc.Tra
 		gate := make(chan struct{})
 		boundary := new(captureBoundary)
 		capture := &videoCapture{stop: stop, done: done, ready: ready, staged: staged, gate: gate, boundary: boundary,
+			abortTransport: abortTransport, sessionStart: start,
 			keyframes: make(chan struct{}, 1), framePeriod: time.Second / time.Duration(captureQuality.FPS), quality: q,
 			uac:            target,
 			refreshStarted: make(chan struct{}, 1)}
@@ -909,8 +954,18 @@ captureLoop:
 			displayChanged = true
 			target := displays.uacTarget()
 			if current.uac != target {
-				current.finishFrame()
-				current = nil
+				// Start preparing the other desktop immediately. Its first
+				// packet waits on the gate until the old writer has stopped.
+				// Two secure captures cannot own the one-shot worker together.
+				if current.uac.exe != "" && target.exe != "" {
+					current.finishFrame()
+					current = nil
+				} else {
+					next := begin(q, true, true)
+					current.finishFrame()
+					next.activate()
+					current = next
+				}
 				continue
 			}
 			if current.uac.exe != "" {
@@ -923,11 +978,11 @@ captureLoop:
 					// A second capture would use the same blocked transport.
 					// Allow transient stalls, then release ICE on session
 					// cancellation so shutdown can release the writer.
-					if writeAge < 5*time.Second {
+					if writeAge < transportWriteTimeout {
 						continue
 					}
-					trace.write("transport-write-stalled", struct{ WriteMs int64 }{writeAge.Milliseconds()})
-					cancel()
+					abortTransport(writeAge)
+					current.abortTransport = nil
 					current.close()
 					return fmt.Errorf("video transport write stalled for %v", writeAge.Round(time.Millisecond))
 				}
@@ -950,6 +1005,21 @@ captureLoop:
 			}
 		case captureErr = <-current.done:
 			current.stop()
+			if current.uac.exe != "" && errors.Is(captureErr, errUACEnded) {
+				// A completed consent dialog isn't an encoder failure. The
+				// display watcher may already have signalled the desktop return.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-displays.changed:
+				case <-time.After(250 * time.Millisecond):
+					// The prompt can vanish without a desktop-change event.
+					// Input remains suspended until a fresh normal capture.
+				}
+				current = nil
+				failures = 0
+				continue
+			}
 			if captureErr == nil {
 				captureErr = fmt.Errorf("capture exited")
 			}

@@ -79,6 +79,76 @@ const Session = vm.runInNewContext(`${outputText.replace(/^export /gm, "")}\nSes
   now = 0;
 }
 
+{
+  const stream = new TestMediaStream([{ readyState: "live" }]);
+  const video = { srcObject: stream, paused: false, requestVideoFrameCallback() {}, async play() {} };
+  const session = new Session(video);
+  session.pc.connectionState = "connected";
+  session.options = options;
+  document.hidden = true;
+  session.resetPlaybackEvidence();
+  now = 20000;
+  assert.equal(session.recoverVideo(), false);
+  document.hidden = false;
+  session.resetPlaybackEvidence();
+  session.checkPlayback(600, 0);
+  assert.equal(video.srcObject, stream, "unpaused foreground return must not detach the live renderer");
+  assert.equal(session.recoverVideo(), false);
+  now += 3500;
+  session.checkPlayback(NaN, 0);
+  assert.equal(video.srcObject, stream, "missing decode stats cannot establish a frozen renderer");
+  session.desktopBlocked = true;
+  session.resetPlaybackEvidence();
+  now += 5000;
+  assert.equal(session.recoverVideo(), false);
+  session.desktopBlocked = false;
+  session.resetPlaybackEvidence();
+  now += 3100;
+  session.checkPlayback(60, 0);
+  assert.notEqual(video.srcObject, stream, "a genuine foreground stall still reattaches the renderer");
+  now = 0;
+}
+
+{
+  const session = new Session({ paused: false });
+  session.pc.connectionState = "connected";
+  const states = [], sent = [];
+  session.desktopStatus = (blocked, local) => states.push([blocked, local]);
+  session.control.send = b => sent.push(typeof b === "string" ? b : new DataView(b).getUint8(1));
+  session.setRelativePointer(true);
+  session.videoPresented(undefined, 0xfffffff0);
+  session.handleDesktopStatus("input-desktop-pending");
+  session.handleDesktopStatus("input-desktop-frame:uac:32");
+  session.handleDesktopStatus("input-desktop-ready");
+  session.videoPresented(undefined, 31);
+  session.moveGameMouse(1, 1);
+  session.send(7, 0, 0, 1);
+  assert.deepEqual(sent, ["pointer-relative"], "old desktop input must not reach a prompt before its first picture");
+  session.videoPresented(undefined, 32);
+  assert.equal(session.securePrompt, true);
+  session.handleDesktopStatus("input-desktop-frame:uac:32");
+  session.handleDesktopStatus("input-desktop-ready");
+  assert.equal(session.securePrompt, true, "duplicate channel-open status cannot end a secure prompt");
+  session.moveGameMouse(-2, 3);
+  session.send(7, 0, 0, 1);
+  session.send(7);
+  assert.deepEqual(sent, ["pointer-relative", 6, 7, 7], "game control must stay relative");
+  session.handleDesktopStatus("input-desktop-pending");
+  session.videoPresented(undefined, 200);
+  session.handleDesktopStatus("input-desktop-frame:normal:199");
+  session.handleDesktopStatus("input-desktop-ready");
+  assert.equal(session.securePrompt, false);
+  assert.deepEqual(states, [[true,false],[false,false],[true,false],[false,false]]);
+  session.handleDesktopStatus("input-desktop-pending");
+  session.handleDesktopStatus("input-desktop-frame:uac:300");
+  session.handleDesktopStatus("input-desktop-ready");
+  session.handleDesktopStatus("input-desktop-blocked");
+  session.videoPresented(undefined, 301);
+  assert.equal(session.desktopBlocked, true, "late media cannot reopen a blocked prompt");
+  session.handleDesktopStatus("input-desktop-ready");
+  assert.equal(session.desktopBlocked, false, "legacy host without an RTP marker");
+}
+
 function testGameMouseBackpressure() {
   const session = new Session();
   const control = session.control;
@@ -121,6 +191,13 @@ function testGameMouseBackpressure() {
   session.send(7, 0, 0, 1);
   drain();
   assert.deepEqual(sent.splice(0), [[7, 0, 0]]);
+  control.bufferedAmount = 128;
+  session.send(7, 0, 0, 1);
+  session.moveGameMouse(-20, -10);
+  session.send(7, 0, 0, 5);
+  assert.deepEqual(sent.splice(0), [[7, 0, 0], [6, -20, -10], [7, 0, 0]], "retain movement within a button chord");
+  session.send(5);
+  sent.length = 0;
   now += 10;
   control.bufferedAmount = control.bufferedAmountLowThreshold;
   session.moveGameMouse(6000, -3000);
@@ -136,8 +213,92 @@ function testGameMouseBackpressure() {
   control.bufferedAmount = congested;
   session.scroll(-120);
   assert.deepEqual(sent, [[4, 0, -120]], "wheel input survives the motion backpressure threshold");
+  sent.length = 0;
+  control.bufferedAmount = 513;
+  for (let i = 0; i < 80; i++) session.scroll(3, [12, 0]);
+  session.send(3, 30, 0, 1);
+  drain();
+  assert.deepEqual(sent.splice(0), [[4, 12, 240], [3, 30, 0]], "wheel backlog precedes the key in one report");
+  control.bufferedAmount = 513;
+  session.scroll(120, [10, 0]);
+  session.scroll(-120, [10, 0]);
+  session.scroll(-60, [20, 0]);
+  drain();
+  assert.deepEqual(sent.splice(0), [[4, 10, 120], [4, 10, -120], [4, 20, -60]]);
+  control.bufferedAmount = 513;
+  session.scroll(120);
+  now += 101;
+  drain();
+  assert.deepEqual(sent, [], "do not replay stale scroll after the queue recovers");
+  control.bufferedAmount = 65537;
+  let warnings = 0;
+  session.inputWarning = () => warnings++;
+  session.moveGameMouse(100, -10);
+  session.send(3, 30);
+  session.send(7);
+  drain();
+  drain();
+  session.send(3, 31, 0, 1);
+  assert.equal(warnings, 1);
+  assert.deepEqual(sent, [[5, 0, 0], [3, 31, 0]], "one release resets a backed up channel before new input");
 }
 testGameMouseBackpressure();
+
+{
+  const session = new Session();
+  session.pc.connectionState = "connected";
+  const sent = [];
+  const old = session.motion;
+  old.bufferedAmount = 128;
+  session.send(1, 10, 10);
+  old.readyState = "closed";
+  old.onclose();
+  assert.equal(timers.size, 1);
+  const [id, retry] = timers.entries().next().value;
+  timers.delete(id);
+  session.pc.createDataChannel = () => ({ readyState: "connecting", bufferedAmount: 0,
+    send(data) { sent.push(new DataView(data).getInt32(8, true)); } });
+  retry();
+  session.send(1, 20, 20);
+  session.send(2, 25, 25);
+  session.motion.readyState = "open";
+  session.motion.onopen();
+  assert.deepEqual(sent, [], "neither closed-channel motion nor pre-click motion may replay on reopening");
+  session.send(1, 30, 30);
+  assert.deepEqual(sent, [30]);
+  session.closed = true;
+  session.motion.onclose();
+  assert.equal(timers.size, 0, "disconnect must not reopen a channel");
+}
+
+{
+  const video = {
+    srcObject: new TestMediaStream([{ readyState: "live" }]), paused: false, currentTime: 0,
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: 45, droppedVideoFrames: 5 }),
+    async play() {},
+  };
+  const original = video.srcObject;
+  const session = new Session(video);
+  session.options = options;
+  session.pc.connectionState = "connected";
+  session.stats = () => {};
+  session.pc.getStats = async () => new Map([["video", { type: "inbound-rtp", kind: "video",
+    ssrc: 1, timestamp: now, bytesReceived: now * 100, framesDecoded: decoded,
+    packetsReceived: now, packetsLost: 0 }]]);
+  let decoded;
+  for (decoded of [undefined, NaN, 60, 2]) {
+    now += 1000;
+    video.currentTime++;
+    await session.measure();
+    assert.equal(video.srcObject, original, "unknown or regressed decoder counters cannot prove a presentation stall");
+  }
+  decoded = 62;
+  now += 1000;
+  video.currentTime++;
+  await session.measure();
+  assert.notEqual(video.srcObject, original, "a running playback clock cannot conceal a frozen frame counter");
+  now = 0;
+}
 
 {
   const session = new Session();

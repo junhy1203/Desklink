@@ -24,7 +24,8 @@ final class DesklinkPolicyTests: XCTestCase {
                        direct.absoluteString + "&desk_ipad=\(state)")
         for input in ["https://word.junhyuk.site.example/desklink-auth/?challenge=\(code)",
                       exact.absoluteString + "&challenge=\(state)", exact.absoluteString + "&ipad=\(state)",
-                      direct.absoluteString + "&desk_ipad=\(state)", direct.absoluteString + "&returnTo=external",
+                      direct.absoluteString + "&desk_ipad=\(state)", direct.absoluteString + "&desk_ipad_handoff=1",
+                      direct.absoluteString + "&returnTo=external",
                       "https://word.junhyuk.site/desklink-auth/other?challenge=\(code)"] {
             XCTAssertNil(DesklinkPolicy.loginURL(from: URL(string: input)!, state: state))
         }
@@ -39,6 +40,16 @@ final class DesklinkPolicyTests: XCTestCase {
                       "desklink-ipad-auth://callback?code=\(code)&state=\(code)"] {
             XCTAssertNil(DesklinkPolicy.exchangeCode(from: URL(string: input)!, expectedState: state))
         }
+    }
+
+    func testNativeHandoffUsesTheHashedProofOnlyOnTheDirectBridge() {
+        let challenge = DesklinkPolicy.handoffChallenge(state)
+        XCTAssertEqual(challenge, "ZtNPunH49FD35FWYhT5Tv8I7vRKQJ8uxMaL0_9eHjNA")
+        let direct = URL(string: "https://desk.junhyuk.site/api/desk-auth/start?desk_challenge=\(code)&signup=1&mode=desk-bridge")!
+        XCTAssertEqual(DesklinkPolicy.loginURL(from: direct, state: challenge, serverHandoff: true)?.absoluteString,
+                       direct.absoluteString + "&desk_ipad=\(challenge)&desk_ipad_handoff=1")
+        let legacy = URL(string: "https://word.junhyuk.site/desklink-auth/?challenge=\(code)")!
+        XCTAssertNil(DesklinkPolicy.loginURL(from: legacy, state: challenge, serverHandoff: true))
     }
 
     func testSystemRandomStateHasExpectedEncoding() throws {

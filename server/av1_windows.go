@@ -77,8 +77,63 @@ func forwardAV1(in io.Reader, out rtpWriter, seq *uint16, started time.Time, rea
 	}
 }
 
+const av1PayloadMTU = 1188
+
+// NVENC normally emits one size-delimited frame OBU between sequence headers.
+// Leave extensions, multi-OBU pictures and sequence starts to the full payloader.
+func singleAV1Frame(data []byte) []byte {
+	if len(data) >= 2 && data[0] == 0x12 && data[1] == 0 { // empty temporal delimiter
+		data = data[2:]
+	}
+	if len(data) < 3 || data[0] != 0x32 {
+		return nil
+	}
+	size, n := binary.Uvarint(data[1:])
+	if n < 1 || n > 4 || size == 0 || size != uint64(len(data)-1-n) {
+		return nil
+	}
+	return data[1+n:]
+}
+
+// As in packetizeAVC, WriteRTP consumes the fragment synchronously. Keep one
+// scratch packet instead of allocating a frame copy and a slice per fragment.
+func writeAV1Frame(body []byte, ts uint32, seq *uint16, out rtpWriter) error {
+	const capacity = av1PayloadMTU - 1 // one aggregation header per packet
+	if publisher, ok := out.(*capturePublisher); ok {
+		size := len(body) + 1 // OBU header without the size field
+		count := (size + capacity - 1) / capacity
+		publisher.frameWireBytes = int64(size + count*(1+videoPacketOverhead))
+	}
+	var fragment [av1PayloadMTU]byte
+	packet := rtp.Packet{Header: rtp.Header{Version: 2, Timestamp: ts}}
+	fragment[1] = 0x30
+	offset, flags := 2, byte(0x10) // W=1
+	for len(body) > 0 {
+		n := copy(fragment[offset:], body)
+		body = body[n:]
+		fragment[0] = flags
+		if len(body) != 0 {
+			fragment[0] |= 0x40 // Y: continues in next packet
+		}
+		*seq++
+		packet.SequenceNumber = *seq
+		packet.Marker = len(body) == 0
+		packet.Payload = fragment[:offset+n]
+		if err := out.WriteRTP(&packet); err != nil {
+			return err
+		}
+		offset, flags = 1, 0x90 // Z=1, W=1
+	}
+	return nil
+}
+
 func packetizeAV1(data []byte, timestamp uint32, seq *uint16, out rtpWriter, first bool) error {
-	packets := (&codecs.AV1Payloader{}).Payload(1188, data)
+	if !first {
+		if body := singleAV1Frame(data); body != nil {
+			return writeAV1Frame(body, timestamp, seq, out)
+		}
+	}
+	packets := (&codecs.AV1Payloader{}).Payload(av1PayloadMTU, data)
 	if len(packets) == 0 || (first && packets[0][0]&8 == 0) {
 		return errors.New("AV1 stream must start with a sequence header")
 	}

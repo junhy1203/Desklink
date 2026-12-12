@@ -197,6 +197,10 @@ func reserveHostRelayReceiveBurst(conn *net.UDPConn) error {
 }
 
 func hostRelayReceiveBuffer(conn *net.UDPConn) (int, error) {
+	return udpBufferSize(conn, windows.SO_RCVBUF)
+}
+
+func udpBufferSize(conn *net.UDPConn, option int) (int, error) {
 	socket, err := conn.SyscallConn()
 	if err != nil {
 		return 0, err
@@ -204,7 +208,7 @@ func hostRelayReceiveBuffer(conn *net.UDPConn) (int, error) {
 	var current int
 	var optErr error
 	if err = socket.Control(func(handle uintptr) {
-		current, optErr = windows.GetsockoptInt(windows.Handle(handle), windows.SOL_SOCKET, windows.SO_RCVBUF)
+		current, optErr = windows.GetsockoptInt(windows.Handle(handle), windows.SOL_SOCKET, option)
 	}); err != nil {
 		return 0, err
 	}

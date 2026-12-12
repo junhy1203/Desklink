@@ -16,7 +16,6 @@ const (
 	trayMessage       = 0x8001
 	trayOpen          = 1001
 	trayToggle        = 1002
-	trayConfig        = 1003
 	trayExit          = 1004
 )
 
@@ -147,7 +146,6 @@ func runTray(p *profile, dashboard *dashboardProcess) {
 			toggle = "호스트 시작"
 		}
 		add(0, trayToggle, toggle)
-		add(0, trayConfig, "설정")
 		add(0x800, 0, "")
 		add(0, trayExit, "종료")
 		var point trayPoint
@@ -170,8 +168,6 @@ func runTray(p *profile, dashboard *dashboardProcess) {
 				switch menu(window) {
 				case trayOpen:
 					open(false)
-				case trayConfig:
-					open(true)
 				case trayToggle:
 					p.Lock()
 					prefs := p.preferences

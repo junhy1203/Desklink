@@ -142,8 +142,16 @@ export class PreviewSession implements ViewerSession {
     this.end(reason);
   }
 
+  private hostSettings = { startup: true, theme: "system", relayEnabled: false };
   async tool(action: string, enabled = false, text = "") {
-    if (action === "permissions") return JSON.stringify({ clipboard: false, hostChanges: true });
+    if (action === "permissions") return JSON.stringify({ clipboard: false, hostChanges: true, hostSettings: true });
+    if (action === "host-settings") {
+      const [key, value] = text.split(":");
+      if (key === "theme") this.hostSettings[key] = value;
+      if (key === "startup") this.hostSettings.startup = value === "on";
+      if (key === "host-relay") this.hostSettings.relayEnabled = value !== "off";
+      return JSON.stringify({ ...this.hostSettings, relay: { state: "available", message: "중계 연결 가능" } });
+    }
     if (action === "select-output" && this.outputs.some(monitor => monitor.id === text)) this.selected = text;
     if (action === "add-output") {
       this.outputs = monitors;

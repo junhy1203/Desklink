@@ -80,6 +80,7 @@ type sessionDisplays struct {
 	uacExe           string
 	uacGeneration    uint64
 	uacFailed        bool
+	relativePointer  atomic.Bool
 	uac              atomic.Pointer[uacInputRoute]
 }
 
@@ -117,6 +118,15 @@ func (s *sessionDisplays) setDesktopInputState(state desktopInputState) {
 	if s.desktopState.Swap(uint32(state)) != uint32(state) && s.sendStatus != nil {
 		s.sendStatus(state.status())
 	}
+}
+
+// Sent on the ordered control channel before the legacy ready notification.
+// Media and data may arrive in either order at the viewer.
+func (s *sessionDisplays) desktopFrameReady(kind string, timestamp uint32) {
+	if s.desktopInputState() != desktopInputReady && s.sendStatus != nil {
+		s.sendStatus(fmt.Sprintf("input-desktop-frame:%s:%d", kind, timestamp))
+	}
+	s.setDesktopInputState(desktopInputReady)
 }
 
 type captureRefreshAttempt struct {
@@ -534,7 +544,7 @@ func (s *sessionDisplays) activate(revision uint64, output monitorOutput, timest
 		s.activeVideo = size
 		s.activeRevision = revision
 		if !s.inputDesktopAway && s.controls.activateDisplay(output.handle) {
-			s.setDesktopInputState(desktopInputReady)
+			s.desktopFrameReady("normal", timestamp)
 			if s.activated != nil {
 				s.activated <- displayActivation{s.selected, timestamp}
 				s.activated = nil

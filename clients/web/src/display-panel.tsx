@@ -29,7 +29,7 @@ export function DisplayPanel({ session, viewOnly, allowHostChanges, active, disp
     try {
       if (action !== "outputs") releaseInput();
       const next: Outputs = JSON.parse(await session.tool(action, false, value));
-      if (!Array.isArray(next.outputs) || !next.outputs.length) throw Error("호스트에서 출력 정보를 받지 못했습니다.");
+      if (!Array.isArray(next.outputs) || !next.outputs.length) throw Error("PC에서 출력 정보를 받지 못했습니다.");
       setState(next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "디스플레이 요청에 실패했습니다.");
@@ -50,9 +50,9 @@ export function DisplayPanel({ session, viewOnly, allowHostChanges, active, disp
         const label = `모니터 ${output.number}`;
         const selected = output.id === state.selected;
         const removeHint = !output.virtual ? "Windows에서 물리 모니터의 연결을 변경할 수 있습니다."
-          : virtuals.length <= 1 ? "호스트는 가상 모니터 한 개를 유지합니다."
-          : output !== removable ? "현재 호스트는 여러 보조 가상 모니터 중 하나를 지정해 제거할 수 없습니다."
-          : !canManage ? "호스트의 모니터 관리 권한을 확인하세요." : `${label} 제거`;
+          : virtuals.length <= 1 ? "가상 모니터 한 개를 유지합니다."
+          : output !== removable ? "현재 여러 보조 가상 모니터 중 하나를 지정해 제거할 수 없습니다."
+          : !canManage ? "모니터 관리 권한을 확인하세요." : `${label} 제거`;
         return <div className="dockMonitor" key={output.id}>
           <GlassControlButton type="button" className="dockMonitorSelect" aria-pressed={selected} disabled={pending}
             onClick={() => void request("select-output", output.id)}><strong>{label}</strong>{selected && <Icon name="check" size={15}/>}</GlassControlButton>
@@ -66,7 +66,7 @@ export function DisplayPanel({ session, viewOnly, allowHostChanges, active, disp
           ? void request("add-output", JSON.stringify(displayFit()))
           : void request("virtual-count", String(virtuals.length + 1))}><Icon name="plus" size={18}/></GlassControlButton>}
     </div>
-    {pending && !state && <small role="status">호스트 디스플레이 확인 중…</small>}
+    {pending && !state && <small role="status">디스플레이 확인 중…</small>}
     {error && <p role="alert">{error}</p>}
   </div>;
 }

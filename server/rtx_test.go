@@ -167,7 +167,13 @@ func TestVideoRTPDiagnosticsCountsZeroByteWrites(t *testing.T) {
 	}
 }
 
-func TestAV1DefersRepairsUntilFreshMediaFundsThem(t *testing.T) {
+func TestVideoDefersRepairsUntilFreshMediaFundsThem(t *testing.T) {
+	for _, mime := range []string{"video/AV1", "video/H264", "video/H265"} {
+		t.Run(mime, func(t *testing.T) { testDeferredRepairs(t, mime) })
+	}
+}
+
+func testDeferredRepairs(t *testing.T, mime string) {
 	const primary, repair = 1, 2
 	const packets, packetSize = 27, 1200
 	trace := new(videoDiagnostics)
@@ -175,7 +181,7 @@ func TestAV1DefersRepairsUntilFreshMediaFundsThem(t *testing.T) {
 	type repairWrite struct{ sequence, original uint16 }
 	writes := make(chan repairWrite, packets+2)
 	writer := s.BindLocalStream(&interceptor.StreamInfo{
-		MimeType: "video/AV1", SSRC: primary, SSRCRetransmission: repair, PayloadTypeRetransmission: 46,
+		MimeType: mime, SSRC: primary, SSRCRetransmission: repair, PayloadTypeRetransmission: 46,
 	}, interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
 		if h.SSRC == repair {
 			writes <- repairWrite{h.SequenceNumber, binary.BigEndian.Uint16(payload)}

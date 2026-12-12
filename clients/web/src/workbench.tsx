@@ -9,12 +9,16 @@ const dockOptics: GlassOptics = {
   dark: { tint: .36 },
 };
 
+export function DockGlass({ backdrop }: { backdrop: string }) {
+  return <GlassLayer material="clear" backdrop={backdrop} tint={0.46} blur={3} swell={false} optics={dockOptics}/>;
+}
+
 export function ViewerDock<T extends string>({ pages, current, choose, account, label }: {
   pages: readonly (readonly [T, string, Mark])[]; current: T; choose: (page:T) => void; account?: ReactNode; label: string;
 }) {
   return <div className="viewerDockGroup">
     <nav className="viewerDock" aria-label={label} data-glass-host="">
-      <GlassLayer material="clear" backdrop=".viewerHome" tint={0.46} blur={3} swell={false} optics={dockOptics}/>
+      <DockGlass backdrop=".viewerHome"/>
       <GlassTabs className="viewerDockTabs" aria-label="화면" size="lg" value={current} onValueChange={choose}
         options={pages.map(([value, label, icon]) => ({value, label, icon: <Icon name={icon} size={24}/> }))}/>
     </nav>
