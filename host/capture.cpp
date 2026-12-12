@@ -305,7 +305,9 @@ public:
         auto& config = previous.presetCfg;
         config.profileGUID = av1 ? NV_ENC_AV1_PROFILE_MAIN_GUID : NV_ENC_H264_PROFILE_BASELINE_GUID;
         config.frameIntervalP = 1;
-        config.gopLength = av1 ? (fps + 1) / 2 : fps;
+        // Native capture can answer PLI/FIR in place. Keep a periodic fallback
+        // without sending a full AV1 picture twice a second on healthy links.
+        config.gopLength = av1 ? 2 * fps : fps;
         config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
         config.rcParams.averageBitRate = config.rcParams.maxBitRate = mbps * 1000000;
         // The AV1 speed preset uses a one-frame budget to limit bursts on scene changes.

@@ -66,6 +66,7 @@ func (a *account) bindAccount(id, email string) {
 type profile struct {
 	sync.Mutex
 	path, token, name string
+	elevated          bool
 	accounts          []account
 	a                 *admission
 	ctx               context.Context
@@ -113,14 +114,11 @@ func (p *profile) save() error {
 	}
 	return os.Rename(p.path+".new", p.path)
 }
-func newProfile(a *admission) (*profile, error) {
-	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Desklink")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
+func newProfile(a *admission, dir string) (*profile, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	name, _ := os.Hostname()
 	p := &profile{path: filepath.Join(dir, "accounts.bin"), token: secret(32), name: name, a: a, ctx: ctx, cancel: cancel, workers: map[string]context.CancelFunc{}, status: map[string]string{}}
+	p.elevated = windows.GetCurrentProcessToken().IsElevated()
 	b, err := os.ReadFile(p.path)
 	if err == nil {
 		b, err = protect(b, false)
@@ -352,9 +350,16 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 			p.a.Unlock()
 			return
 		}
-		p.a.spectators++
+		if p.a.spectators == nil {
+			p.a.spectators = make(map[string]context.CancelFunc)
+		}
+		if p.a.spectators[sid] != nil {
+			p.a.Unlock()
+			return
+		}
+		p.a.spectators[sid] = cancel
 		p.a.Unlock()
-		defer func() { p.a.Lock(); p.a.spectators--; p.a.Unlock() }()
+		defer p.a.leaveSpectator(sid)
 		p.runStream(ctx, cancel, v, sid, req)
 		return
 	}
@@ -363,7 +368,7 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 			p.a.Unlock()
 			return
 		}
-		if !direct && p.a.decision != nil {
+		if p.a.controllers[sid] != nil || (!direct && p.a.waiting != "") {
 			p.a.Unlock()
 			return "approval-busy"
 		}
@@ -377,10 +382,11 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 		p.a.viewer = v.Email
 		p.a.accountID = v.ID
 		p.a.controllers = map[string]context.CancelFunc{sid: cancel}
-		p.a.stop = p.a.stopControllers
+		p.a.stop = p.a.stopPeers
 	}
 	var d chan bool
 	if !direct {
+		p.a.waiting = sid
 		d = make(chan bool, 1)
 		p.a.id = secret(6)
 		p.a.decision = d
@@ -406,11 +412,16 @@ func (p *profile) accept(parent context.Context, v account, sid string, req offe
 			}
 		}
 	}
-	if !req.SharedInput {
-		p.a.Lock()
-		p.a.approved = ctx.Err() == nil
+	p.a.Lock()
+	if ctx.Err() != nil {
 		p.a.Unlock()
+		return
 	}
+	if p.a.waiting == sid {
+		p.a.waiting = ""
+	}
+	p.a.approved = true
+	p.a.Unlock()
 	p.runStream(ctx, cancel, v, sid, req)
 	return
 }
@@ -467,6 +478,48 @@ func (p *profile) runStream(ctx context.Context, cancel context.CancelFunc, v ac
 		log.Printf("원격 연결 실패: %v", err)
 	}
 }
+
+// Caller holds p.Lock. Bind the native confirmation to the displayed account,
+// even if a poll changes the registration while the dialog is open.
+func (p *profile) directTarget(id string) (account, bool) {
+	for _, v := range p.accounts {
+		if verifier(v.Secret) == id && v.ID != "" && v.Email != "" {
+			return v, true
+		}
+	}
+	return account{}, false
+}
+
+func (p *profile) confirmManagement(action, id string) (account, bool) {
+	var target account
+	var prompt string
+	switch action {
+	case "add":
+		prompt = "관리자 호스트에 새 계정을 등록할까요? 자동 연결은 등록 후 별도로 허용해야 합니다."
+	case "enable-direct":
+		p.Lock()
+		v, found := p.directTarget(id)
+		p.Unlock()
+		if !found {
+			return target, false
+		}
+		target = v
+		prompt = v.Email + " 계정이 매번 승인받지 않고 관리자 권한으로 이 PC에 연결하도록 허용할까요?"
+	case "allow":
+		p.a.Lock()
+		valid := p.a.decision != nil && id != "" && p.a.id == id
+		viewer := p.a.viewer
+		p.a.Unlock()
+		if !valid {
+			return target, false
+		}
+		prompt = viewer + "의 관리자 호스트 연결을 승인할까요?\n요청 번호 " + id
+	default:
+		return target, true
+	}
+	return target, confirmHostAction("Desklink 관리자 호스트", prompt)
+}
+
 func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 	host, _, _ := net.SplitHostPort(r.Host)
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -493,6 +546,15 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(result)
 		return
+	}
+	var target account
+	if p.elevated {
+		var confirmed bool
+		target, confirmed = p.confirmManagement(in.Action, in.ID)
+		if !confirmed || r.Context().Err() != nil {
+			http.Error(w, "관리자 승인이 취소되었거나 요청이 만료되었습니다.", http.StatusForbidden)
+			return
+		}
 	}
 	var site string
 	if in.Action == "add" {
@@ -562,7 +624,7 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "최대 16개 계정을 등록할 수 있습니다.", 400)
 			return
 		}
-		v := account{Secret: secret(32), Created: time.Now().Unix(), DirectOnEnroll: true}
+		v := account{Secret: secret(32), Created: time.Now().Unix(), DirectOnEnroll: !p.elevated}
 		p.accounts = append(p.accounts, v)
 		if p.save() != nil {
 			p.accounts = p.accounts[:len(p.accounts)-1]
@@ -579,6 +641,10 @@ func (p *profile) manage(w http.ResponseWriter, r *http.Request) {
 			}
 			previous := *v
 			if in.Action == "enable-direct" {
+				if p.elevated && *v != target {
+					http.Error(w, "등록 정보가 변경되었습니다. 다시 확인하세요.", http.StatusConflict)
+					return
+				}
 				v.DirectID = v.ID
 			} else {
 				v.DirectID = ""

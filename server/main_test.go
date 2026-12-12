@@ -4,10 +4,65 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"desklink.local/server/peersecurity"
+	"github.com/gorilla/websocket"
 )
+
+func TestInvitationProofBeforeUpgrade(t *testing.T) {
+	a := admission{code: "invite", expires: time.Now().Add(time.Minute)}
+	server := httptest.NewServer(http.HandlerFunc(a.serve))
+	defer server.Close()
+	dial := func(proof string, want int) *websocket.Conn {
+		t.Helper()
+		d := websocket.Dialer{Subprotocols: []string{directProtocol, proof}}
+		conn, resp, err := d.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Origin": {server.URL}})
+		if resp == nil || resp.StatusCode != want || (err == nil) != (want == 101) {
+			t.Fatalf("expected HTTP %d, got %v, %v", want, resp, err)
+		}
+		resp.Body.Close()
+		return conn
+	}
+	for range 16 {
+		dial(upgradeProof("invalid"), 403)
+	}
+	var viewer *websocket.Conn
+	for range 4 {
+		conn := dial(upgradeProof("invite"), 101)
+		viewer = conn
+		defer conn.Close()
+		if conn.Subprotocol() != directProtocol {
+			t.Fatal("unexpected negotiated protocol")
+		}
+	}
+	dial(upgradeProof("invite"), 503)
+	a.Lock()
+	ok := a.opening == 4 && a.code == "invite" && !a.active
+	a.Unlock()
+	if !ok {
+		t.Fatal("invalid invitation consumed a slot or upgrade bypassed claim")
+	}
+	req, _ := sealedTestOffer(t, peersecurity.Direct("invite"), "local", time.Now().UnixMilli())
+	req.Version = 1
+	if err := viewer.WriteJSON(req); err != nil {
+		t.Fatal(err)
+	}
+	viewer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var reply struct{ Pending, Error string }
+	if err := viewer.ReadJSON(&reply); err != nil || reply.Pending == "" {
+		t.Fatal("valid encrypted offer failed to reach approval", err)
+	}
+	dial(upgradeProof("invite"), 403)
+	a.command("deny " + reply.Pending)
+	if err := viewer.ReadJSON(&reply); err != nil || reply.Error == "" {
+		t.Fatal("expected operator denial", err)
+	}
+}
 
 func TestAdmission(t *testing.T) {
 	a := admission{code: "secret", expires: time.Now().Add(time.Minute)}
@@ -50,11 +105,13 @@ func TestSharedControlAdmissionKeepsSurvivingControllers(t *testing.T) {
 		active: true, accountID: "owner", approved: true,
 		controllers: map[string]context.CancelFunc{"first": stopFirst, "second": stopSecond},
 	}
-	a.stop = a.stopControllers
+	a.stop = a.stopPeers
 	if !a.shareAllowed("owner") || a.shareAllowed("other") {
 		t.Fatal("shared control must stay within the approved account")
 	}
-	a.spectators = 1
+	view, stopView := context.WithCancel(context.Background())
+	defer stopView()
+	a.spectators = map[string]context.CancelFunc{"viewer": stopView}
 	if a.shareAllowed("owner") {
 		t.Fatal("accepted viewers count toward concurrent session capacity")
 	}
@@ -63,12 +120,43 @@ func TestSharedControlAdmissionKeepsSurvivingControllers(t *testing.T) {
 		t.Fatal("the surviving controller must remain in the approved session")
 	}
 	a.command("stop")
-	if second.Err() == nil || first.Err() != nil {
-		t.Fatal("host stop must cancel the surviving controller")
+	if second.Err() == nil || first.Err() != nil || view.Err() == nil || a.shareAllowed("owner") {
+		t.Fatal("host stop must revoke all surviving peers and close admission")
 	}
 	a.leaveController("second")
+	if !a.active {
+		t.Fatal("dashboard went idle before spectator teardown")
+	}
+	a.leaveSpectator("viewer")
 	if a.active || a.shareAllowed("owner") {
-		t.Fatal("approval must end when the last controller leaves")
+		t.Fatal("session must end after all peers leave")
+	}
+}
+
+func TestLastControllerRevokesSpectatorsAndPendingJoin(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		view, stopView := context.WithCancel(context.Background())
+		join, stopJoin := context.WithCancel(context.Background())
+		a := admission{active: true, approved: true, accountID: "owner",
+			controllers: map[string]context.CancelFunc{"owner": func() {}},
+			spectators:  map[string]context.CancelFunc{"viewer": stopView}}
+		if pending {
+			a.waiting = "join"
+			a.controllers["join"] = stopJoin
+		}
+		a.leaveController("owner")
+		if view.Err() == nil || (pending && join.Err() == nil) || !a.active || a.shareAllowed("owner") {
+			t.Fatal("dependent peer survived last approved controller")
+		}
+		stopView()
+		stopJoin()
+		a.leaveSpectator("viewer")
+		if pending {
+			a.leaveController("join")
+		}
+		if a.active {
+			t.Fatal("session did not drain")
+		}
 	}
 }
 func TestInputLanes(t *testing.T) {

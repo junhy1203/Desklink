@@ -3,6 +3,7 @@
 /.serena/
 node_modules/
 clients/web/dist/
+clients/web/build/
 *.pem
 *.key
 *.p12

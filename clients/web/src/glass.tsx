@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GlassLayer, type GlassOptics } from "./components/liquid-glass/glass-layer";
 const reduced = matchMedia("(prefers-reduced-transparency: reduce), (forced-colors: active), (prefers-contrast: more)");
 let hardware: boolean | undefined;
@@ -30,23 +30,9 @@ export function useOpticalControls() {
   return available;
 }
 
-// The playback watchdog already sees each presented frame. Wake just the
-// visible surfaces from that callback, sharing one engine wakeup per sample.
-type SessionLenses = { hosts: Set<HTMLElement>; nextPaint: number };
-const sessionLenses = new WeakMap<HTMLVideoElement, SessionLenses>();
-
-export function presentSessionGlass(video: HTMLVideoElement, now: number) {
-  const lenses = sessionLenses.get(video);
-  if (!lenses || now < lenses.nextPaint || document.hidden) return;
-  lenses.nextPaint = now + 125;
-  for (const host of lenses.hosts) {
-    if (!host.closest("[data-panel-morphing]")) host.dispatchEvent(new Event("glass-measure"));
-  }
-}
-
 /** Keep the semantic control and its CSS appearance available while the lens loads. */
-export function Lens({ backdrop, video, disabled = false, optics }: {
-  backdrop: string; video?: RefObject<HTMLVideoElement | null>; disabled?: boolean; optics?: GlassOptics;
+export function Lens({ backdrop, disabled = false, optics }: {
+  backdrop: string; disabled?: boolean; optics?: GlassOptics;
 }) {
   const marker = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -70,23 +56,7 @@ export function Lens({ backdrop, video, disabled = false, optics }: {
       document.removeEventListener("visibilitychange", sync);
     };
   }, [disabled]);
-  useEffect(() => {
-    const source = video?.current;
-    const host = marker.current?.parentElement;
-    if (!source || !host || disabled || !visible || !source.requestVideoFrameCallback) return;
-    let lenses = sessionLenses.get(source);
-    if (!lenses) {
-      lenses = { hosts: new Set(), nextPaint: 0 };
-      sessionLenses.set(source, lenses);
-    }
-    lenses.hosts.add(host);
-    return () => {
-      lenses.hosts.delete(host);
-      if (!lenses.hosts.size) sessionLenses.delete(source);
-    };
-  }, [video, visible, disabled]);
   return <><span aria-hidden="true" className="lensBacking" ref={marker}/>{visible && !disabled &&
-    (!video || video.current?.requestVideoFrameCallback !== undefined) &&
     <GlassLayer material="clear" backdrop={backdrop} swell={false} pull={false} optics={optics}
-      except={video ? ".sessionDrawer, .menuBackdrop, .menuBall" : ".appRoutes button, .hostRoutes button, .dockSegments label"}/>}</>;
+      except={backdrop === ".stage" ? ".sessionDrawer, .menuBackdrop, .menuBall" : ".appRoutes button, .hostRoutes button, .dockSegments label"}/>}</>;
 }

@@ -1,7 +1,11 @@
 using System;
+using System.Diagnostics;
+using System.ComponentModel;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -61,12 +65,41 @@ internal static class CloseHost
         return 1;
     }
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    // This per-user MSI only owns the installation in LocalAppData.
     private static bool HostRunning()
     {
-        Mutex mutex;
-        if (!Mutex.TryOpenExisting(@"Local\DesklinkAccountManager", out mutex)) return false;
-        mutex.Dispose();
-        return true;
+        string expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "Desklink", "DesklinkHost.exe");
+        using (var current = Process.GetCurrentProcess())
+        using (var user = WindowsIdentity.GetCurrent())
+        {
+            foreach (var host in Process.GetProcessesByName("DesklinkHost"))
+            using (host)
+            {
+                try
+                {
+                    if (host.SessionId != current.SessionId ||
+                        !string.Equals(host.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) continue;
+                    IntPtr token;
+                    if (!OpenProcessToken(host.Handle, 8 /* TOKEN_QUERY */, out token)) continue;
+                    try
+                    {
+                        using (var owner = new WindowsIdentity(token))
+                            if (user.User.Equals(owner.User) && !host.HasExited) return true;
+                    }
+                    finally { CloseHandle(token); }
+                }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+            }
+        }
+        return false;
     }
 
     private static string Request(Uri url, string token, string action)

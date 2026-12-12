@@ -125,6 +125,57 @@ func TestPacerBoundsLossBurstsAtHighRates(t *testing.T) {
 	}
 }
 
+func TestAV1FullRateRecoveryBurst(t *testing.T) {
+	const packets, rate = 310, 190 * 156250
+	const period = time.Second / 65
+	for _, relay := range []bool{false, true} {
+		p := videoPacer{bytesPerSecond: rate, avoidBursts: true, relayed: relay}
+		p.beginFrame(period, false, true, packets*videoPacketWireBytes)
+		if p.frameRate != 0 {
+			t.Fatal("fixture must exercise the full wire rate")
+		}
+		limit := directRecoveryBytes
+		if relay {
+			limit = recoveryBurstBytes
+		}
+		start := time.Unix(1, 0)
+		now := start
+		burst, waits := 0, 0
+		for i := range packets {
+			if delay := p.delay(now, 1188, i == packets-1); delay > 0 {
+				now = now.Add(delay)
+				if waits == 0 {
+					now = now.Add(800 * time.Microsecond)
+				}
+				waits++
+				burst = 0
+			}
+			burst++
+			if burst*videoPacketWireBytes > limit {
+				t.Fatalf("relay=%v burst=%d at packet %d", relay, burst, i)
+			}
+		}
+		elapsed := now.Sub(start)
+		if elapsed < time.Duration(packets*videoPacketWireBytes-limit)*time.Second/rate || elapsed >= period {
+			t.Fatalf("relay=%v full picture took %v", relay, elapsed)
+		}
+	}
+}
+
+func TestNativeKeyframeRetrySurvivesLostIDR(t *testing.T) {
+	p := videoCapture{keyframes: make(chan struct{}, 1)}
+	if p.requestKeyframe() {
+		t.Fatal("FFmpeg cannot accept a native refresh")
+	}
+	p.native.Store(true)
+	for range 2 {
+		if !p.requestKeyframe() || !p.requestKeyframe() || len(p.keyframes) != 1 {
+			t.Fatal("a new request must reach the encoder, coalescing pending duplicates")
+		}
+		<-p.keyframes
+	}
+}
+
 func TestPacerShortTailKeepsWireDeadlineWithoutWaitingForFullBatch(t *testing.T) {
 	const payload = videoPacketWireBytes - videoPacketOverhead
 	const tail = 120

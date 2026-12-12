@@ -49,7 +49,7 @@ func main() {
 }
 
 func serveVideo(w http.ResponseWriter, r *http.Request) error {
-	upgrader := websocket.Upgrader{}
+	upgrader := websocket.Upgrader{Subprotocols: []string{"desklink.v1"}}
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return err

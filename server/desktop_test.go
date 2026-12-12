@@ -251,10 +251,10 @@ func TestManagerCanRequestUpdateWithActiveConnection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel() // Exercise manager admission without network or installed files.
-			a := &admission{opening: make(chan struct{}, 16), active: active}
+			a := &admission{active: active}
 			if active {
 				a.decision = make(chan bool, 1)
-				a.spectators = 1
+				a.spectators = map[string]context.CancelFunc{"observer": cancel}
 			}
 			p := profile{a: a, ctx: ctx, token: "test-operator"}
 			run := func() *httptest.ResponseRecorder {

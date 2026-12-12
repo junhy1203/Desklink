@@ -235,6 +235,7 @@ type videoPacer struct {
 	frameRate      int64
 	remainingWire  int64
 	largePicture   bool
+	smoothDirect   bool
 	pictureStart   bool
 	avoidBursts    bool
 	relayed        bool
@@ -304,6 +305,9 @@ func (p *videoPacer) beginFrame(period time.Duration, healthy, recovering bool, 
 	p.recovering = recovering
 	p.frameCredit = 0
 	p.largePicture = p.avoidBursts && wireBytes >= 192*videoPacketWireBytes
+	// A busy direct AV1 stream can hit the wire rate even before any
+	// receiver report. Keep the same schedule across late timer wakeups.
+	p.smoothDirect = p.avoidBursts && !p.relayed && wireBytes >= 128*videoPacketWireBytes
 	p.pictureStart = true
 	spreadWindow := time.Duration(0)
 	if recovering {
@@ -357,7 +361,8 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 	if p.remainingWire > 0 {
 		p.remainingWire -= int64(payload + videoPacketOverhead)
 	}
-	largerBatch := p.frameRate > 0 && (p.largePicture || p.relayed || now.Before(p.lateWakeUntil))
+	late := now.Before(p.lateWakeUntil)
+	largerBatch := p.smoothDirect || (p.frameRate > 0 && (p.largePicture || p.relayed || late))
 	if p.next.Before(now) && (!largerBatch || p.pictureStart) {
 		p.next = now
 	}
@@ -370,22 +375,35 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 	p.next = p.next.Add(spacing)
 	burst := 2 * time.Millisecond
 	batchPackets := 7
+	burstBudget := recoveryBurstBytes
+	if (p.smoothDirect && !late) || ((p.avoidBursts || largerBatch) && p.recovering && !p.relayed) {
+		// Keep the direct recovery cap even at full wire rate. Only a
+		// loss-free stream on a coarse timer may use all 16 catch-up slots.
+		burstBudget = directRecoveryBytes
+	}
 	if largerBatch {
 		// Sub-ms sleeps can resume well after their deadlines under load.
 		// At higher rates let one wakeup cover a larger batch at the same
 		// average rate. Reserve space for the packet that triggered the wait.
-		burstBudget := recoveryBurstBytes
-		if !p.relayed && p.recovering {
-			// Keep bursts smaller while a direct path reports loss.
-			burstBudget = directRecoveryBytes
-		}
 		burst = min(burst,
 			max(spreadBatchInterval, spreadBurstBytes*time.Second/time.Duration(rate)),
 			time.Duration(burstBudget-videoPacketWireBytes)*time.Second/time.Duration(rate))
+		if p.smoothDirect {
+			// Aim for half the catch-up budget. The remaining slots absorb
+			// scheduler jitter without changing the sustained wire rate.
+			target := directRecoveryBytes / 2
+			if !p.largePicture && p.frameRate > 0 {
+				target = spreadBurstBytes
+			}
+			burst = min(burst, time.Duration(target)*time.Second/time.Duration(rate))
+		}
 	} else if p.recovering || p.avoidBursts {
 		// A time-only allowance grows to tens of datagrams at high rates.
-		// Keep the same wire rate and limit the immediate byte burst.
-		burst = min(burst, recoveryBurstBytes*time.Second/time.Duration(p.bytesPerSecond))
+		// Count the packet that wakes after a late wait during AV1 recovery.
+		if p.avoidBursts && p.recovering {
+			burstBudget -= videoPacketWireBytes
+		}
+		burst = min(burst, time.Duration(burstBudget)*time.Second/time.Duration(p.bytesPerSecond))
 	}
 	if p.frameRate > 0 && !largerBatch {
 		burst = min(burst, spreadBurstBytes*time.Second/time.Duration(rate))
@@ -420,12 +438,9 @@ func (p *videoPacer) delay(now time.Time, payload int, marker bool) time.Duratio
 		}
 		peakSpacing := time.Duration(int64(payload+videoPacketOverhead) * int64(time.Second) / p.bytesPerSecond)
 		p.peakNext = p.peakNext.Add(peakSpacing)
-		peakBurst := time.Duration((recoveryBurstBytes - videoPacketWireBytes) * int64(time.Second) / p.bytesPerSecond)
-		if p.recovering && !p.relayed {
-			peakBurst = time.Duration((directRecoveryBytes - videoPacketWireBytes) * int64(time.Second) / p.bytesPerSecond)
-		}
+		peakBurst := time.Duration(int64(burstBudget-videoPacketWireBytes) * int64(time.Second) / p.bytesPerSecond)
 		peakDelay := p.peakNext.Sub(now) - peakBurst
-		if peakDelay > 0 && !marker {
+		if peakDelay > 0 && !marker && !p.smoothDirect {
 			peakDelay += p.batchWait(min(spreadBatchInterval, 7*peakSpacing), p.bytesPerSecond)
 		}
 		delay = max(delay, peakDelay)
@@ -711,7 +726,6 @@ type videoCapture struct {
 	gate           chan struct{}
 	boundary       *captureBoundary
 	keyframes      chan struct{}
-	lastKeyframe   time.Time
 	native         atomic.Bool
 	activated      time.Time
 	lastFrame      atomic.Int64
@@ -751,12 +765,11 @@ func (p *videoCapture) requestKeyframe() bool {
 	if !p.native.Load() {
 		return false
 	}
-	if time.Since(p.lastKeyframe) < 250*time.Millisecond {
-		return true
-	}
+	// The encoder coalesces pending requests and enforces the 250 ms
+	// interval at the actual IDR. Dropping another PLI here can lose the
+	// only request for a replacement if the last IDR was itself lost.
 	select {
 	case p.keyframes <- struct{}{}:
-		p.lastKeyframe = time.Now()
 	default:
 	}
 	return true

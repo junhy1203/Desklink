@@ -1,5 +1,5 @@
 const utf8 = new TextEncoder();
-export type ViewerKey = { key: CryptoKey; pin: string };
+export type ViewerKey = { key: CryptoKey; pin: string; proof: string };
 const invalid = () => Error("직접 연결 검증에 실패했습니다. 호스트 초대 코드와 버전을 확인하세요.");
 
 function encode(bytes: Uint8Array) {
@@ -15,7 +15,11 @@ function decode(text: string) {
 const importKey = (bytes: ArrayBuffer) => crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 
 export async function directKey(invite: string): Promise<ViewerKey> {
-  return { key: await importKey(await crypto.subtle.digest("SHA-256", utf8.encode(invite))), pin: "local" };
+  const [key, proof] = await Promise.all([
+    crypto.subtle.digest("SHA-256", utf8.encode(invite)).then(importKey),
+    crypto.subtle.digest("SHA-256", utf8.encode("desklink-upgrade-v1\0" + invite)),
+  ]);
+  return { key, pin: "local", proof: "proof." + encode(new Uint8Array(proof)) };
 }
 export async function secureOffer(peer: ViewerKey, device: string, view: boolean, sdp: string, quality: object, trickle: boolean) {
   const context = (role: string, nonce: string) => utf8.encode(["desklink-signal-v1", role, device,
