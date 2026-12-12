@@ -149,7 +149,8 @@ private final class DesklinkBrowser: UIViewController, WKNavigationDelegate, WKU
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: .mixWithOthers)
             audioCapability = " DesklinkAudio/1"
         } catch { }
-        config.applicationNameForUserAgent = "DesklinkiPad/1.0 DesklinkOAuth/2 DesklinkKeys/1 DesklinkNativeVersion/\(version)\(audioCapability)"
+        // Use the existing Word bridge while the Desk server handoff is unavailable in production.
+        config.applicationNameForUserAgent = "DesklinkiPad/1.0 DesklinkKeys/1 DesklinkNativeVersion/\(version)\(audioCapability)"
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
